@@ -15,6 +15,7 @@ from homeassistant.components.weather import (
 )
 from homeassistant.const import UnitOfPressure, UnitOfSpeed, UnitOfTemperature
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
 
 from custom_components.dmi.const import DOMAIN
 from custom_components.dmi.coordinator import DMIDataUpdateCoordinator
@@ -85,11 +86,13 @@ class TestDMIWeather:
         """Test device info is correct."""
         device_info = weather_entity.device_info
 
-        assert (DOMAIN, mock_config_entry.entry_id) in device_info["identifiers"]
-        assert device_info["name"] == "Københavns Lufthavn"
-        assert device_info["manufacturer"] == "Danish Meteorological Institute"
-        assert "06180" in device_info["model"]
-        assert device_info["configuration_url"] == "https://www.dmi.dk"
+        assert device_info == DeviceInfo(
+            identifiers={(DOMAIN, mock_config_entry.entry_id)},
+            name="Københavns Lufthavn",
+            manufacturer="Danish Meteorological Institute",
+            model="Weather Station 06180",
+            configuration_url="https://www.dmi.dk",
+        )
 
     # --- Current conditions tests ---
 
