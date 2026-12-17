@@ -23,13 +23,12 @@ from tests.ha_test_compat import MockConfigEntry, async_fire_time_changed
 )
 async def test_failed_forecast_recovers_on_next_observation_update(
     hass: HomeAssistant,
+    coordinator: DMIDataUpdateCoordinator,
     mock_config_entry: MockConfigEntry,
     mock_api_client: MagicMock,
     error: type[Exception],
 ) -> None:
     """Successful observations must not hide a stuck forecast after a transient failure."""
-    mock_config_entry.add_to_hass(hass)
-    coordinator = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
     now = datetime(2026, 10, 26, 12, tzinfo=UTC)
     recovered = {"hourly": [{"datetime": "2026-10-26T14:00:00Z", "temperature": 12}]}
     mock_api_client.get_forecast = AsyncMock(side_effect=[error("temporary failure"), recovered])
@@ -59,13 +58,12 @@ async def test_failed_forecast_recovers_on_next_observation_update(
 
 async def test_failed_forecast_retries_automatically_after_one_minute(
     hass: HomeAssistant,
+    coordinator: DMIDataUpdateCoordinator,
     freezer,
     mock_config_entry: MockConfigEntry,
     mock_api_client: MagicMock,
 ) -> None:
     """Retry a failed forecast at its deadline without waiting for the poll interval."""
-    mock_config_entry.add_to_hass(hass)
-    coordinator = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
     now = datetime(2026, 10, 26, 12, tzinfo=UTC)
     recovered = {"hourly": [{"datetime": "2026-10-26T14:00:00Z", "temperature": 12}]}
     mock_api_client.get_forecast = AsyncMock(
@@ -96,13 +94,12 @@ async def test_failed_forecast_retries_automatically_after_one_minute(
 
 async def test_rate_limited_forecast_retry_backs_off_without_refetching_observations(
     hass: HomeAssistant,
+    coordinator: DMIDataUpdateCoordinator,
     freezer,
     mock_config_entry: MockConfigEntry,
     mock_api_client: MagicMock,
 ) -> None:
     """Back off repeated forecast 429s and keep observation requests on their cadence."""
-    mock_config_entry.add_to_hass(hass)
-    coordinator = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
     now = datetime(2026, 10, 26, 12, tzinfo=UTC)
     recovered = {"hourly": [{"datetime": "2026-10-26T14:00:00Z", "temperature": 12}]}
     mock_api_client.get_forecast = AsyncMock(
@@ -142,14 +139,13 @@ async def test_rate_limited_forecast_retry_backs_off_without_refetching_observat
 @pytest.mark.parametrize("cache_state", ["missing", "empty", "expired", "available"])
 async def test_forecast_backoff_cap_depends_on_usable_cache(
     hass: HomeAssistant,
+    coordinator: DMIDataUpdateCoordinator,
     freezer,
     mock_config_entry: MockConfigEntry,
     mock_api_client: MagicMock,
     cache_state: str,
 ) -> None:
     """Issue #26 recovery stays responsive when no unexpired forecast is available."""
-    mock_config_entry.add_to_hass(hass)
-    coordinator = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
     now = datetime(2026, 10, 26, 12, tzinfo=UTC)
     freezer.move_to(now)
     try:
@@ -209,14 +205,13 @@ async def test_forecast_backoff_cap_depends_on_usable_cache(
 @pytest.mark.parametrize("retry_seconds", [30, 600, 7200])
 async def test_forecast_respects_server_retry_deadline(
     hass: HomeAssistant,
+    coordinator: DMIDataUpdateCoordinator,
     freezer,
     mock_config_entry: MockConfigEntry,
     mock_api_client: MagicMock,
     retry_seconds: int,
 ) -> None:
     """Never retry earlier than Retry-After, even beyond our fallback backoff cap."""
-    mock_config_entry.add_to_hass(hass)
-    coordinator = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
     now = datetime(2026, 10, 26, 12, tzinfo=UTC)
     recovered = {"hourly": [{"datetime": "2026-10-27T14:00:00Z", "temperature": 12}]}
     mock_api_client.get_forecast = AsyncMock(
@@ -249,13 +244,12 @@ async def test_forecast_respects_server_retry_deadline(
 
 async def test_observations_respect_server_retry_deadline(
     hass: HomeAssistant,
+    coordinator: DMIDataUpdateCoordinator,
     freezer,
     mock_config_entry: MockConfigEntry,
     mock_api_client: MagicMock,
 ) -> None:
     """Honor the same server deadline when observations receive HTTP 429."""
-    mock_config_entry.add_to_hass(hass)
-    coordinator = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
     now = datetime(2026, 10, 26, 12, tzinfo=UTC)
     mock_api_client.get_observations.side_effect = RateLimitExceeded(
         "busy", retry_at=now + timedelta(hours=2)
@@ -275,12 +269,11 @@ async def test_observations_respect_server_retry_deadline(
 
 async def test_recovered_forecast_is_delivered_to_existing_subscriber(
     hass: HomeAssistant,
+    coordinator: DMIDataUpdateCoordinator,
     mock_config_entry: MockConfigEntry,
     mock_api_client: MagicMock,
 ) -> None:
     """Push recovery to the same forecast subscription used by the weather card."""
-    mock_config_entry.add_to_hass(hass)
-    coordinator = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
     coordinator.async_set_updated_data({"observations": {}, "forecast": None})
     entity = DMIWeather(coordinator, mock_config_entry)
     entity.hass = hass
@@ -355,13 +348,12 @@ async def test_forecast_status_entity_shows_retry_progress_and_recovery(
 
 async def test_forecast_retry_waits_for_shared_observation_cooldown(
     hass: HomeAssistant,
+    coordinator: DMIDataUpdateCoordinator,
     freezer,
     mock_config_entry: MockConfigEntry,
     mock_api_client: MagicMock,
 ) -> None:
     """Issue #26 retries must honor a later 429 received by another DMI entry."""
-    mock_config_entry.add_to_hass(hass)
-    coordinator = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
     other_entry = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
     now = datetime(2026, 10, 26, 12, tzinfo=UTC)
     recovered = {"hourly": [{"datetime": "2026-10-26T14:00:00Z", "temperature": 12}]}

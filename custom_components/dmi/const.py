@@ -18,6 +18,8 @@ FORECAST_URL = f"{BASE_URL}/v1/forecastedr"
 
 # Update interval in seconds (10 minutes)
 DEFAULT_UPDATE_INTERVAL = 600
+DEFAULT_STATION_NAME = "DMI Weather"
+MANUFACTURER = "Danish Meteorological Institute"
 
 # Config keys
 CONF_STATION_ID = "station_id"
@@ -74,292 +76,163 @@ def _sensor(
     )
 
 
+def _sensors(
+    names: dict[str, str],
+    unit: str,
+    device_class: SensorDeviceClass | None = None,
+    icon: str | None = None,
+) -> tuple[SensorEntityDescription, ...]:
+    """Build measurement descriptions that share a unit, device class and icon."""
+    return tuple(
+        _sensor(
+            key,
+            name,
+            native_unit_of_measurement=unit,
+            device_class=device_class,
+            icon=icon,
+        )
+        for key, name in names.items()
+    )
+
+
+def _by_key(
+    descriptions: tuple[SensorEntityDescription, ...],
+) -> dict[str, SensorEntityDescription]:
+    """Index descriptions by their key."""
+    return {description.key: description for description in descriptions}
+
+
 SENSOR_TYPES: tuple[SensorEntityDescription, ...] = (
-    _sensor(
-        "temp_dry",
-        "Temperature",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
+    *_sensors(
+        {
+            "temp_dry": "Temperature",
+            "temp_dew": "Dew Point",
+            "temp_mean_past1h": "Mean Temperature Last Hour",
+            "temp_max_past1h": "Maximum Temperature Last Hour",
+            "temp_min_past1h": "Minimum Temperature Last Hour",
+            "temp_max_past12h": "Temperature Max Last 12 Hours",
+            "temp_min_past12h": "Temperature Min Last 12 Hours",
+            "temp_grass": "Grass Temperature",
+            "temp_grass_mean_past1h": "Mean Grass Temperature Last Hour",
+            "temp_grass_max_past1h": "Maximum Grass Temperature Last Hour",
+            "temp_grass_min_past1h": "Minimum Grass Temperature Last Hour",
+        },
+        "°C",
+        SensorDeviceClass.TEMPERATURE,
     ),
-    _sensor(
-        "temp_dew",
-        "Dew Point",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
+    *_sensors(
+        {"humidity": "Humidity", "humidity_past1h": "Humidity Last Hour"},
+        "%",
+        SensorDeviceClass.HUMIDITY,
     ),
-    _sensor(
-        "temp_mean_past1h",
-        "Mean Temperature Last Hour",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
+    *_sensors(
+        {"pressure": "Pressure", "pressure_at_sea": "Sea Level Pressure"},
+        "hPa",
+        SensorDeviceClass.ATMOSPHERIC_PRESSURE,
     ),
-    _sensor(
-        "temp_max_past1h",
-        "Maximum Temperature Last Hour",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
+    *_sensors(
+        {
+            "wind_speed": "Wind Speed",
+            "wind_speed_past1h": "Wind Speed Last Hour",
+            "wind_max": "Wind Gust",
+            "wind_min": "Minimum Wind Speed",
+            "wind_min_past1h": "Minimum Wind Speed Last Hour",
+            "wind_max_per10min_past1h": "Maximum 10-Minute Wind Speed Last Hour",
+            "wind_gust_always_past1h": "Wind Gust Last Hour",
+        },
+        "m/s",
+        SensorDeviceClass.WIND_SPEED,
     ),
-    _sensor(
-        "temp_min_past1h",
-        "Minimum Temperature Last Hour",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
-    ),
-    _sensor(
-        "temp_max_past12h",
-        "Temperature Max Last 12 Hours",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
-    ),
-    _sensor(
-        "temp_min_past12h",
-        "Temperature Min Last 12 Hours",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
-    ),
-    _sensor(
-        "temp_grass",
-        "Grass Temperature",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
-    ),
-    _sensor(
-        "temp_grass_mean_past1h",
-        "Mean Grass Temperature Last Hour",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
-    ),
-    _sensor(
-        "temp_grass_max_past1h",
-        "Maximum Grass Temperature Last Hour",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
-    ),
-    _sensor(
-        "temp_grass_min_past1h",
-        "Minimum Grass Temperature Last Hour",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
-    ),
-    _sensor(
-        "humidity",
-        "Humidity",
-        native_unit_of_measurement="%",
-        device_class=SensorDeviceClass.HUMIDITY,
-    ),
-    _sensor(
-        "humidity_past1h",
-        "Humidity Last Hour",
-        native_unit_of_measurement="%",
-        device_class=SensorDeviceClass.HUMIDITY,
-    ),
-    _sensor(
-        "pressure",
-        "Pressure",
-        native_unit_of_measurement="hPa",
-        device_class=SensorDeviceClass.ATMOSPHERIC_PRESSURE,
-    ),
-    _sensor(
-        "pressure_at_sea",
-        "Sea Level Pressure",
-        native_unit_of_measurement="hPa",
-        device_class=SensorDeviceClass.ATMOSPHERIC_PRESSURE,
-    ),
-    _sensor(
-        "wind_speed",
-        "Wind Speed",
-        native_unit_of_measurement="m/s",
-        device_class=SensorDeviceClass.WIND_SPEED,
-    ),
-    _sensor(
-        "wind_speed_past1h",
-        "Wind Speed Last Hour",
-        native_unit_of_measurement="m/s",
-        device_class=SensorDeviceClass.WIND_SPEED,
-    ),
-    _sensor(
-        "wind_max",
-        "Wind Gust",
-        native_unit_of_measurement="m/s",
-        device_class=SensorDeviceClass.WIND_SPEED,
-    ),
-    _sensor(
-        "wind_min",
-        "Minimum Wind Speed",
-        native_unit_of_measurement="m/s",
-        device_class=SensorDeviceClass.WIND_SPEED,
-    ),
-    _sensor(
-        "wind_min_past1h",
-        "Minimum Wind Speed Last Hour",
-        native_unit_of_measurement="m/s",
-        device_class=SensorDeviceClass.WIND_SPEED,
-    ),
-    _sensor(
-        "wind_max_per10min_past1h",
-        "Maximum 10-Minute Wind Speed Last Hour",
-        native_unit_of_measurement="m/s",
-        device_class=SensorDeviceClass.WIND_SPEED,
-    ),
-    _sensor(
-        "wind_gust_always_past1h",
-        "Wind Gust Last Hour",
-        native_unit_of_measurement="m/s",
-        device_class=SensorDeviceClass.WIND_SPEED,
-    ),
-    _sensor(
-        "wind_dir",
-        "Wind Direction",
-        native_unit_of_measurement="°",
+    *_sensors(
+        {"wind_dir": "Wind Direction", "wind_dir_past1h": "Wind Direction Last Hour"},
+        "°",
         icon="mdi:compass-outline",
     ),
-    _sensor(
-        "wind_dir_past1h",
-        "Wind Direction Last Hour",
-        native_unit_of_measurement="°",
-        icon="mdi:compass-outline",
+    *_sensors(
+        {
+            "precip_past1min": "Precipitation Last Minute",
+            "precip_past10min": "Precipitation Last 10 Minutes",
+            "precip_past1h": "Precipitation Last Hour",
+        },
+        "mm",
+        SensorDeviceClass.PRECIPITATION,
     ),
-    _sensor(
-        "precip_past1min",
-        "Precipitation Last Minute",
-        native_unit_of_measurement="mm",
-        device_class=SensorDeviceClass.PRECIPITATION,
+    *_sensors(
+        {
+            "precip_dur_past10min": "Precipitation Duration Last 10 Minutes",
+            "precip_dur_past1h": "Precipitation Duration Last Hour",
+        },
+        "min",
     ),
-    _sensor(
-        "precip_past10min",
-        "Precipitation Last 10 Minutes",
-        native_unit_of_measurement="mm",
-        device_class=SensorDeviceClass.PRECIPITATION,
+    *_sensors(
+        {"visibility": "Visibility", "visib_mean_last10min": "Mean Visibility Last 10 Minutes"},
+        "m",
+        SensorDeviceClass.DISTANCE,
     ),
-    _sensor(
-        "precip_past1h",
-        "Precipitation Last Hour",
-        native_unit_of_measurement="mm",
-        device_class=SensorDeviceClass.PRECIPITATION,
-    ),
-    _sensor(
-        "precip_dur_past10min",
-        "Precipitation Duration Last 10 Minutes",
-        native_unit_of_measurement="min",
-    ),
-    _sensor(
-        "precip_dur_past1h",
-        "Precipitation Duration Last Hour",
-        native_unit_of_measurement="min",
-    ),
-    _sensor(
-        "visibility",
-        "Visibility",
-        native_unit_of_measurement="m",
-        device_class=SensorDeviceClass.DISTANCE,
-    ),
-    _sensor(
-        "visib_mean_last10min",
-        "Mean Visibility Last 10 Minutes",
-        native_unit_of_measurement="m",
-        device_class=SensorDeviceClass.DISTANCE,
-    ),
-    _sensor(
-        "cloud_cover",
-        "Cloud Cover",
-        native_unit_of_measurement="%",
-        icon="mdi:cloud",
-    ),
-    _sensor(
-        "cloud_height",
-        "Cloud Height",
-        native_unit_of_measurement="m",
-        device_class=SensorDeviceClass.DISTANCE,
+    *_sensors({"cloud_cover": "Cloud Cover"}, "%", icon="mdi:cloud"),
+    *_sensors(
+        {"cloud_height": "Cloud Height"},
+        "m",
+        SensorDeviceClass.DISTANCE,
         icon="mdi:cloud-outline",
     ),
     _sensor("weather", "Weather", icon="mdi:weather-partly-cloudy", state_class=None),
-    _sensor(
-        "radia_glob",
-        "Solar Radiation",
-        native_unit_of_measurement="W/m²",
-        device_class=SensorDeviceClass.IRRADIANCE,
-    ),
-    _sensor(
-        "radia_glob_past1h",
-        "Solar Radiation Last Hour",
-        native_unit_of_measurement="Wh/m²",
+    *_sensors({"radia_glob": "Solar Radiation"}, "W/m²", SensorDeviceClass.IRRADIANCE),
+    *_sensors(
+        {"radia_glob_past1h": "Solar Radiation Last Hour"},
+        "Wh/m²",
         icon="mdi:weather-sunny",
     ),
-    _sensor(
-        "sun_last10min_glob",
-        "Sunshine Last 10 Minutes",
-        native_unit_of_measurement="min",
-        icon="mdi:white-balance-sunny",
-    ),
-    _sensor(
-        "sun_last1h_glob",
-        "Sunshine Last Hour",
-        native_unit_of_measurement="min",
+    *_sensors(
+        {
+            "sun_last10min_glob": "Sunshine Last 10 Minutes",
+            "sun_last1h_glob": "Sunshine Last Hour",
+        },
+        "min",
         icon="mdi:white-balance-sunny",
     ),
 )
-
-SENSOR_TYPES_BY_KEY: dict[str, SensorEntityDescription] = {
-    description.key: description for description in SENSOR_TYPES
-}
+SENSOR_TYPES_BY_KEY = _by_key(SENSOR_TYPES)
 
 SEA_SENSOR_TYPES: tuple[SensorEntityDescription, ...] = (
-    _sensor(
-        "sealev_dvr",
-        "Sea Level DVR90",
-        native_unit_of_measurement="cm",
-        device_class=SensorDeviceClass.DISTANCE,
+    *_sensors(
+        {
+            "sealev_dvr": "Sea Level DVR90",
+            "sealev_ln": "Sea Level Local Reference",
+            "sea_reg": "Sea Level Registration",
+        },
+        "cm",
+        SensorDeviceClass.DISTANCE,
         icon="mdi:waves-arrow-up",
     ),
-    _sensor(
-        "sealev_ln",
-        "Sea Level Local Reference",
-        native_unit_of_measurement="cm",
-        device_class=SensorDeviceClass.DISTANCE,
-        icon="mdi:waves-arrow-up",
-    ),
-    _sensor(
-        "sea_reg",
-        "Sea Level Registration",
-        native_unit_of_measurement="cm",
-        device_class=SensorDeviceClass.DISTANCE,
-        icon="mdi:waves-arrow-up",
-    ),
-    _sensor(
-        "tw",
-        "Water Temperature",
-        native_unit_of_measurement="°C",
-        device_class=SensorDeviceClass.TEMPERATURE,
+    *_sensors(
+        {"tw": "Water Temperature"},
+        "°C",
+        SensorDeviceClass.TEMPERATURE,
         icon="mdi:thermometer-water",
     ),
 )
+SEA_SENSOR_TYPES_BY_KEY = _by_key(SEA_SENSOR_TYPES)
 
-SEA_SENSOR_TYPES_BY_KEY: dict[str, SensorEntityDescription] = {
-    description.key: description for description in SEA_SENSOR_TYPES
+# Each tide sensor shows the first prediction of one DMI prediction type.
+TIDEWATER_PREDICTION_TYPES = {
+    "predicted_sea_level": "10minutes",
+    "next_high_tide": "maximum",
+    "next_low_tide": "minimum",
 }
-
-TIDEWATER_SENSOR_TYPES: tuple[SensorEntityDescription, ...] = (
+TIDEWATER_SENSOR_TYPES: tuple[SensorEntityDescription, ...] = tuple(
     _sensor(
-        "predicted_sea_level",
-        "Predicted Sea Level",
+        key,
+        name,
         native_unit_of_measurement="cm",
         device_class=SensorDeviceClass.DISTANCE,
-        icon="mdi:waves-arrow-right",
-    ),
-    _sensor(
-        "next_high_tide",
-        "Next High Tide",
-        native_unit_of_measurement="cm",
-        device_class=SensorDeviceClass.DISTANCE,
-        icon="mdi:waves-arrow-up",
-    ),
-    _sensor(
-        "next_low_tide",
-        "Next Low Tide",
-        native_unit_of_measurement="cm",
-        device_class=SensorDeviceClass.DISTANCE,
-        icon="mdi:waves-arrow-down",
-    ),
+        icon=icon,
+    )
+    for key, name, icon in (
+        ("predicted_sea_level", "Predicted Sea Level", "mdi:waves-arrow-right"),
+        ("next_high_tide", "Next High Tide", "mdi:waves-arrow-up"),
+        ("next_low_tide", "Next Low Tide", "mdi:waves-arrow-down"),
+    )
 )
 
 DKSS_FORECAST_SENSOR = _sensor(
@@ -376,4 +249,13 @@ LAST_FETCH_SENSOR = SensorEntityDescription(
     device_class=SensorDeviceClass.TIMESTAMP,
     entity_category=EntityCategory.DIAGNOSTIC,
     icon="mdi:clock-check-outline",
+)
+
+FORECAST_STATUS_SENSOR = SensorEntityDescription(
+    key="forecast_status",
+    translation_key="forecast_status",
+    device_class=SensorDeviceClass.ENUM,
+    options=["fetching", "retry_scheduled", "available", "no_data"],
+    entity_category=EntityCategory.DIAGNOSTIC,
+    icon="mdi:weather-clock",
 )

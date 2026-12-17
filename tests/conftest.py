@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.core import HomeAssistant
 
 from custom_components.dmi.const import (
     CONF_BACKUP_PARAMETERS,
@@ -20,6 +21,7 @@ from custom_components.dmi.const import (
     CONF_USE_COORDINATES,
     DOMAIN,
 )
+from custom_components.dmi.coordinator import DMIDataUpdateCoordinator
 from tests.ha_test_compat import MockConfigEntry
 
 # Sample station data matching actual DMI API GeoJSON response format
@@ -440,55 +442,22 @@ def mock_coordinator_data() -> dict[str, Any]:
     """Return mock coordinator data (processed API response)."""
     return {
         "observations": {
-            "temp_dry": {
-                "value": 15.5,
+            parameter_id: {
+                "value": value,
                 "observed": "2024-01-15T12:00:00Z",
                 "source_station_id": "06180",
                 "source_station_name": "Kobenhavns Lufthavn",
                 "source_type": "primary",
-            },
-            "humidity": {
-                "value": 75.0,
-                "observed": "2024-01-15T12:00:00Z",
-                "source_station_id": "06180",
-                "source_station_name": "Kobenhavns Lufthavn",
-                "source_type": "primary",
-            },
-            "wind_speed": {
-                "value": 5.2,
-                "observed": "2024-01-15T12:00:00Z",
-                "source_station_id": "06180",
-                "source_station_name": "Kobenhavns Lufthavn",
-                "source_type": "primary",
-            },
-            "wind_dir": {
-                "value": 180.0,
-                "observed": "2024-01-15T12:00:00Z",
-                "source_station_id": "06180",
-                "source_station_name": "Kobenhavns Lufthavn",
-                "source_type": "primary",
-            },
-            "pressure_at_sea": {
-                "value": 1013.25,
-                "observed": "2024-01-15T12:00:00Z",
-                "source_station_id": "06180",
-                "source_station_name": "Kobenhavns Lufthavn",
-                "source_type": "primary",
-            },
-            "visibility": {
-                "value": 10000,
-                "observed": "2024-01-15T12:00:00Z",
-                "source_station_id": "06180",
-                "source_station_name": "Kobenhavns Lufthavn",
-                "source_type": "primary",
-            },
-            "cloud_cover": {
-                "value": 50.0,
-                "observed": "2024-01-15T12:00:00Z",
-                "source_station_id": "06180",
-                "source_station_name": "Kobenhavns Lufthavn",
-                "source_type": "primary",
-            },
+            }
+            for parameter_id, value in (
+                ("temp_dry", 15.5),
+                ("humidity", 75.0),
+                ("wind_speed", 5.2),
+                ("wind_dir", 180.0),
+                ("pressure_at_sea", 1013.25),
+                ("visibility", 10000),
+                ("cloud_cover", 50.0),
+            )
         },
         "forecast": {
             "hourly": [
@@ -652,7 +621,6 @@ def mock_api_client() -> MagicMock:
         }
     )
 
-    client.test_connection = AsyncMock(return_value=True)
     return client
 
 
@@ -670,6 +638,17 @@ def mock_dmi_api(mock_api_client: MagicMock) -> Generator[MagicMock]:
         ),
     ):
         yield mock_api_client
+
+
+@pytest.fixture
+def coordinator(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_api_client: MagicMock,
+) -> DMIDataUpdateCoordinator:
+    """Create a coordinator for the normal config entry and mocked API."""
+    mock_config_entry.add_to_hass(hass)
+    return DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
 
 
 @pytest.fixture(autouse=True)
