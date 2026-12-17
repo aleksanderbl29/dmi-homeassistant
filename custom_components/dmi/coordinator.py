@@ -511,8 +511,9 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _start_rate_limit_cooldown(self, err: RateLimitExceeded) -> None:
         """Pause every DMI entry, backing off exponentially on repeated 429s."""
         self._api_state.consecutive_rate_limits += 1
-        cooldown = min(
-            RATE_LIMIT_COOLDOWN * 2 ** (self._api_state.consecutive_rate_limits - 1),
+        cooldown = _exponential_backoff(
+            RATE_LIMIT_COOLDOWN,
+            self._api_state.consecutive_rate_limits,
             MAX_RATE_LIMIT_COOLDOWN,
         )
         self._api_state.rate_limited_until = _not_before(dt_util.utcnow() + cooldown, err)

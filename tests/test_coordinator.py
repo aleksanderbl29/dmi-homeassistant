@@ -35,6 +35,7 @@ from custom_components.dmi.const import (
     DOMAIN,
 )
 from custom_components.dmi.coordinator import (
+    MAX_RATE_LIMIT_COOLDOWN,
     RATE_LIMIT_COOLDOWN,
     REQUEST_STAGGER_SECONDS,
     DMIDataUpdateCoordinator,
@@ -779,3 +780,19 @@ class TestDMIDataUpdateCoordinator:
         coordinator.data = cached_data
 
         assert await coordinator._async_update_data() is cached_data
+
+    async def test_repeated_rate_limits_cap_shared_cooldown(
+        self,
+        coordinator: DMIDataUpdateCoordinator,
+        mock_api_client: MagicMock,
+        freezer,
+    ) -> None:
+        """Test the shared cooldown stops doubling at its maximum."""
+        now = datetime(2026, 10, 26, 12, tzinfo=UTC)
+        freezer.move_to(now)
+        mock_api_client.get_observations.side_effect = RateLimitExceeded("busy")
+        coordinator._api_state.consecutive_rate_limits = 1000
+
+        await coordinator._async_update_data()
+
+        assert coordinator._api_state.rate_limited_until == now + MAX_RATE_LIMIT_COOLDOWN
