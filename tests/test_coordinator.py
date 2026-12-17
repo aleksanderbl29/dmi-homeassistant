@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from custom_components.dmi.api import (
@@ -43,17 +44,6 @@ from tests.ha_test_compat import MockConfigEntry
 
 class TestDMIDataUpdateCoordinator:
     """Test cases for DMIDataUpdateCoordinator."""
-
-    @pytest.fixture
-    def coordinator(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-        mock_api_client: MagicMock,
-    ) -> DMIDataUpdateCoordinator:
-        """Create a normal coordinator instance."""
-        mock_config_entry.add_to_hass(hass)
-        return DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
 
     @pytest.fixture
     def advanced_coordinator(
@@ -162,7 +152,7 @@ class TestDMIDataUpdateCoordinator:
         assert first_data["observations"]["temp_dry"]["value"] == 15.5
         assert second_data["observations"]["temp_dry"]["value"] == 15.5
         assert first_data["forecast"] is None
-        assert coordinator._rate_limited_until is None
+        assert coordinator._api_state.rate_limited_until is None
         assert mock_api_client.get_observations.await_count == 2
         mock_api_client.get_forecast.assert_awaited_once()
         await coordinator.async_shutdown()
@@ -377,8 +367,8 @@ class TestDMIDataUpdateCoordinator:
             ),
         ):
             await coordinator._async_update_data()
-            coordinator._tidewater_forecast_attempted_at = None
-            coordinator._dkss_forecast_attempted_at = None
+            coordinator._tidewater.attempted_at = None
+            coordinator._dkss.attempted_at = None
             data = await coordinator._async_update_data()
 
         assert data["observations"]["sealev_dvr"]["value"] == 26.0
@@ -563,7 +553,7 @@ class TestDMIDataUpdateCoordinator:
 
         data = await advanced_coordinator._async_update_data()
 
-        assert advanced_coordinator._rate_limited_until is not None
+        assert advanced_coordinator._api_state.rate_limited_until is not None
         assert data["observations"] == {}
 
         advanced_coordinator.data = data
@@ -586,7 +576,7 @@ class TestDMIDataUpdateCoordinator:
             "last_updated": "cached",
         }
         coordinator.data = cached_data
-        coordinator._rate_limited_until = dt_util.utcnow() + timedelta(minutes=1)
+        coordinator._api_state.rate_limited_until = dt_util.utcnow() + timedelta(minutes=1)
 
         data = await coordinator._async_update_data()
 
@@ -603,7 +593,7 @@ class TestDMIDataUpdateCoordinator:
         """Test a new coordinator honors a previous coordinator's cooldown."""
         mock_config_entry.add_to_hass(hass)
         first = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
-        first._rate_limited_until = dt_util.utcnow() + RATE_LIMIT_COOLDOWN
+        first._api_state.rate_limited_until = dt_util.utcnow() + RATE_LIMIT_COOLDOWN
 
         second = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
 
@@ -621,13 +611,13 @@ class TestDMIDataUpdateCoordinator:
         mock_api_client.get_observations.side_effect = RateLimitExceeded("Rate limit")
 
         first_data = await coordinator._async_update_data()
-        first_deadline = coordinator._rate_limited_until
+        first_deadline = coordinator._api_state.rate_limited_until
         assert first_deadline is not None
         assert first_data == coordinator._empty_data()
 
-        coordinator._rate_limited_until = None
+        coordinator._api_state.rate_limited_until = None
         second_data = await coordinator._async_update_data()
-        second_deadline = coordinator._rate_limited_until
+        second_deadline = coordinator._api_state.rate_limited_until
         assert second_deadline is not None
         assert second_data == coordinator._empty_data()
 
@@ -722,74 +712,36 @@ class TestDMIDataUpdateCoordinator:
             "last_updated": None,
         }
 
-    async def test_async_update_data_connection_error_uses_cached_data(
+    @pytest.mark.parametrize(
+        ("error", "message"),
+        [
+            (CannotConnect("Connection failed"), "Connection error: Connection failed"),
+            (UpstreamError("HTTP 503"), "Upstream API error: HTTP 503"),
+            (RequestTimeout("Timeout"), "Timeout fetching data: Timeout"),
+            (TimeoutError("Timeout"), "Timeout fetching data: Timeout"),
+        ],
+    )
+    @pytest.mark.parametrize("coordinator_fixture", ["coordinator", "advanced_coordinator"])
+    async def test_failed_update_uses_cached_data(
         self,
-        coordinator: DMIDataUpdateCoordinator,
+        request: pytest.FixtureRequest,
         mock_api_client: MagicMock,
+        coordinator_fixture: str,
+        error: Exception,
+        message: str,
     ) -> None:
-        """Test cached data is kept on connection error after initial success."""
+        """Test a failed refresh keeps cached data, and fails when there is none."""
+        coordinator: DMIDataUpdateCoordinator = request.getfixturevalue(coordinator_fixture)
+        mock_api_client.get_observations.side_effect = error
+
+        with pytest.raises(UpdateFailed, match=message):
+            await coordinator._async_update_data()
+
         cached_data = {
             "observations": {"temp_dry": {"value": 15.5, "observed": "2024-01-15T12:00:00Z"}},
             "forecast": None,
             "last_updated": "cached",
         }
         coordinator.data = cached_data
-        mock_api_client.get_observations.side_effect = CannotConnect("Connection failed")
 
-        data = await coordinator._async_update_data()
-
-        assert data is cached_data
-
-    async def test_async_update_data_upstream_error_uses_cached_data(
-        self,
-        coordinator: DMIDataUpdateCoordinator,
-        mock_api_client: MagicMock,
-    ) -> None:
-        """Test cached data is kept on upstream error after initial success."""
-        cached_data = {
-            "observations": {"temp_dry": {"value": 15.5, "observed": "2024-01-15T12:00:00Z"}},
-            "forecast": None,
-            "last_updated": "cached",
-        }
-        coordinator.data = cached_data
-        mock_api_client.get_observations.side_effect = UpstreamError("HTTP 503")
-
-        data = await coordinator._async_update_data()
-
-        assert data is cached_data
-
-    async def test_async_update_data_timeout_uses_cached_data(
-        self,
-        coordinator: DMIDataUpdateCoordinator,
-        mock_api_client: MagicMock,
-    ) -> None:
-        """Test cached data is kept on timeout after initial success."""
-        cached_data = {
-            "observations": {"temp_dry": {"value": 15.5, "observed": "2024-01-15T12:00:00Z"}},
-            "forecast": None,
-            "last_updated": "cached",
-        }
-        coordinator.data = cached_data
-        mock_api_client.get_observations.side_effect = RequestTimeout("Timeout")
-
-        data = await coordinator._async_update_data()
-
-        assert data is cached_data
-
-    async def test_advanced_primary_failure_uses_cached_data(
-        self,
-        advanced_coordinator: DMIDataUpdateCoordinator,
-        mock_api_client: MagicMock,
-    ) -> None:
-        """Test advanced entries keep cached data when the primary station fails."""
-        cached_data = {
-            "observations": {"temp_dry": {"value": 15.5, "observed": "2024-01-15T12:00:00Z"}},
-            "forecast": None,
-            "last_updated": "cached",
-        }
-        advanced_coordinator.data = cached_data
-        mock_api_client.get_observations.side_effect = CannotConnect("Connection failed")
-
-        data = await advanced_coordinator._async_update_data()
-
-        assert data is cached_data
+        assert await coordinator._async_update_data() is cached_data

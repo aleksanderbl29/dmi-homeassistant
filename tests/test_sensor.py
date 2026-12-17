@@ -14,7 +14,6 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 
 from custom_components.dmi.const import (
-    CONF_BACKUP_PARAMETERS,
     CONF_BACKUP_STATION_NAME_SUFFIX,
     CONF_BACKUP_STATIONS,
     CONF_LOW_ASTRONOMICAL_TIDE,
@@ -35,7 +34,6 @@ from custom_components.dmi.const import (
     SETUP_TYPE_SEA,
     TIDEWATER_SENSOR_TYPES,
 )
-from custom_components.dmi.coordinator import DMIDataUpdateCoordinator
 from custom_components.dmi.sensor import (
     DMIDKSSForecastSensor,
     DMILastFetchSensor,
@@ -43,38 +41,84 @@ from custom_components.dmi.sensor import (
     DMITidewaterSensor,
 )
 from tests.ha_test_compat import MockConfigEntry
+from tests.helpers import make_coordinator
+
+LAST_UPDATED = datetime(2024, 1, 15, 12, 0, 0, tzinfo=UTC)
+SEA_LAST_UPDATED = datetime(2026, 7, 25, 9, 35, tzinfo=UTC)
+
+SEA_ENTRY_DATA = {
+    CONF_SETUP_TYPE: SETUP_TYPE_SEA,
+    CONF_STATION_ID: "30017",
+    CONF_STATION_NAME: "Korsør",
+}
+TIDEWATER_ENTRY_DATA = {
+    CONF_TIDEWATER_STATION_ID: "29393",
+    CONF_TIDEWATER_STATION_NAME: "Korsør",
+    CONF_LOW_ASTRONOMICAL_TIDE: -23.8,
+    CONF_MEAN_LOW_WATER_SPRING: -15.0,
+}
+TIDE_PREDICTIONS = [
+    {
+        "value": value,
+        "prediction_time": prediction_time,
+        "prediction_type": prediction_type,
+        "created": created,
+        "station_id": "29393",
+    }
+    for value, prediction_time, prediction_type, created in (
+        (12.1, "2026-07-25T09:40:00Z", "10minutes", "2026-03-23T10:18:26Z"),
+        (16.2, "2026-07-25T09:47:00Z", "maximum", "2026-03-23T09:30:10Z"),
+        (-14.1, "2026-07-25T16:07:00Z", "minimum", "2026-03-23T09:30:10Z"),
+    )
+]
+DKSS_FORECAST = {
+    "collection_id": "dkss_idw",
+    "model_latitude": 55.329,
+    "model_longitude": 11.146,
+    "forecast": [
+        {"datetime": "2026-07-25T10:00:00Z", "value": 12.3},
+        {"datetime": "2026-07-25T11:00:00Z", "value": 18.4},
+        {"datetime": "2026-07-25T12:00:00Z", "value": 8.2},
+    ],
+}
+BACKUP_RADIATION_DATA = {
+    "observations": {
+        "radia_glob": {
+            "value": 240.0,
+            "observed": "2024-01-15T12:00:00Z",
+            "source_station_id": "06187",
+            "source_station_name": "Kobenhavns Toldbod",
+            "source_type": "backup",
+        }
+    },
+    "last_updated": LAST_UPDATED,
+}
+
+
+def _description(descriptions, key: str):
+    """Return the description with the given key."""
+    return next(description for description in descriptions if description.key == key)
+
+
+def _sea_entry(**data: Any) -> MockConfigEntry:
+    """Return a sea-level config entry for Korsør."""
+    return MockConfigEntry(domain=DOMAIN, title="Korsør", data={**SEA_ENTRY_DATA, **data})
 
 
 class TestDMISensor:
     """Test cases for DMISensor entity."""
 
     @pytest.fixture
-    def mock_coordinator(
-        self,
-        mock_coordinator_data: dict[str, Any],
-    ) -> MagicMock:
-        """Create a mock coordinator."""
-        coordinator = MagicMock(spec=DMIDataUpdateCoordinator)
-        coordinator.data = mock_coordinator_data
-        return coordinator
-
-    @pytest.fixture
-    def temp_sensor_description(self):
-        """Get temperature sensor description."""
-        return next(s for s in SENSOR_TYPES if s.key == "temp_dry")
-
-    @pytest.fixture
     def temp_sensor(
         self,
-        mock_coordinator: MagicMock,
         mock_config_entry: MockConfigEntry,
-        temp_sensor_description,
+        mock_coordinator_data: dict[str, Any],
     ) -> DMISensor:
         """Create a temperature sensor instance."""
         return DMISensor(
-            coordinator=mock_coordinator,
-            config_entry=mock_config_entry,
-            entity_description=temp_sensor_description,
+            make_coordinator(mock_config_entry, mock_coordinator_data),
+            mock_config_entry,
+            _description(SENSOR_TYPES, "temp_dry"),
         )
 
     def test_sensor_unique_id(
@@ -83,7 +127,7 @@ class TestDMISensor:
         mock_config_entry: MockConfigEntry,
     ) -> None:
         """Test sensor unique ID format."""
-        assert temp_sensor._attr_unique_id == f"{mock_config_entry.entry_id}_temp_dry"
+        assert temp_sensor.unique_id == f"{mock_config_entry.entry_id}_temp_dry"
 
     def test_sensor_device_info(
         self,
@@ -91,9 +135,7 @@ class TestDMISensor:
         mock_config_entry: MockConfigEntry,
     ) -> None:
         """Test sensor device info."""
-        device_info = temp_sensor.device_info
-
-        assert device_info == DeviceInfo(
+        assert temp_sensor.device_info == DeviceInfo(
             identifiers={(DOMAIN, mock_config_entry.entry_id)},
             name="Københavns Lufthavn",
             manufacturer="Danish Meteorological Institute",
@@ -101,49 +143,38 @@ class TestDMISensor:
             configuration_url="https://www.dmi.dk",
         )
 
-    def test_native_value_temperature(
-        self,
-        temp_sensor: DMISensor,
-    ) -> None:
+    def test_native_value_temperature(self, temp_sensor: DMISensor) -> None:
         """Test temperature sensor value."""
         assert temp_sensor.native_value == 15.5
 
-    def test_extra_state_attributes_include_source(
-        self,
-        temp_sensor: DMISensor,
-    ) -> None:
+    def test_extra_state_attributes_include_source(self, temp_sensor: DMISensor) -> None:
         """Test source attributes are exposed."""
-        attrs = temp_sensor.extra_state_attributes
-
-        assert attrs["source_station_id"] == "06180"
-        assert attrs["source_station_name"] == "Kobenhavns Lufthavn"
-        assert attrs["source_type"] == "primary"
-        assert attrs["observation_time"] == "2024-01-15T12:00:00Z"
-        assert "last_updated" in attrs
-
-    def test_backup_sourced_attributes(
-        self,
-        mock_coordinator: MagicMock,
-        advanced_config_entry: MockConfigEntry,
-    ) -> None:
-        """Test backup-sourced sensors expose backup source metadata."""
-        description = next(s for s in SENSOR_TYPES if s.key == "radia_glob")
-        mock_coordinator.data = {
-            "observations": {
-                "radia_glob": {
-                    "value": 240.0,
-                    "observed": "2024-01-15T12:00:00Z",
-                    "source_station_id": "06187",
-                    "source_station_name": "Kobenhavns Toldbod",
-                    "source_type": "backup",
-                }
-            },
-            "last_updated": datetime(2024, 1, 15, 12, 0, 0, tzinfo=UTC),
+        assert temp_sensor.extra_state_attributes == {
+            "observation_time": "2024-01-15T12:00:00Z",
+            "source_station_id": "06180",
+            "source_station_name": "Kobenhavns Lufthavn",
+            "source_type": "primary",
+            "last_updated": LAST_UPDATED.isoformat(),
         }
+
+    def test_sensor_without_data_is_empty(self, mock_config_entry: MockConfigEntry) -> None:
+        """Test a sensor before the first coordinator update."""
         sensor = DMISensor(
-            coordinator=mock_coordinator,
-            config_entry=advanced_config_entry,
-            entity_description=description,
+            make_coordinator(mock_config_entry),
+            mock_config_entry,
+            _description(SENSOR_TYPES, "temp_dry"),
+        )
+
+        assert sensor.native_value is None
+        assert sensor.extra_state_attributes == {}
+        assert sensor.name == "Temperature"
+
+    def test_backup_sourced_attributes(self, advanced_config_entry: MockConfigEntry) -> None:
+        """Test backup-sourced sensors expose backup source metadata."""
+        sensor = DMISensor(
+            make_coordinator(advanced_config_entry, BACKUP_RADIATION_DATA),
+            advanced_config_entry,
+            _description(SENSOR_TYPES, "radia_glob"),
         )
 
         assert sensor.native_value == 240.0
@@ -157,6 +188,25 @@ class TestDMISensor:
             configuration_url="https://www.dmi.dk",
         )
 
+    def test_backup_sourced_name_suffix(
+        self,
+        advanced_config_entry_data: dict[str, Any],
+    ) -> None:
+        """Test backup-sourced sensors can include the backup station name."""
+        backup = {**advanced_config_entry_data[CONF_BACKUP_STATIONS][0]}
+        backup[CONF_BACKUP_STATION_NAME_SUFFIX] = True
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={**advanced_config_entry_data, CONF_BACKUP_STATIONS: [backup]},
+        )
+        sensor = DMISensor(
+            make_coordinator(entry, BACKUP_RADIATION_DATA),
+            entry,
+            _description(SENSOR_TYPES, "radia_glob"),
+        )
+
+        assert sensor.name == "Solar Radiation - Kobenhavns Toldbod"
+
     def test_prediction_only_sea_sensor_exposes_observation_source(self) -> None:
         """Test inverse-matched sea readings identify their observation station."""
         entry = MockConfigEntry(
@@ -168,8 +218,7 @@ class TestDMISensor:
                 CONF_STATION_NAME: "Kyndbyværket Havn",
             },
         )
-        coordinator = MagicMock(spec=DMIDataUpdateCoordinator)
-        coordinator.data = {
+        data = {
             "observations": {
                 "sea_reg": {
                     "value": 18.0,
@@ -180,8 +229,9 @@ class TestDMISensor:
             },
             "last_updated": datetime(2026, 8, 2, 9, 35, tzinfo=UTC),
         }
-        description = next(item for item in SEA_SENSOR_TYPES if item.key == "sea_reg")
-        sensor = DMISensor(coordinator, entry, description)
+        sensor = DMISensor(
+            make_coordinator(entry, data), entry, _description(SEA_SENSOR_TYPES, "sea_reg")
+        )
 
         attrs = sensor.extra_state_attributes
 
@@ -189,79 +239,24 @@ class TestDMISensor:
         assert attrs[CONF_SOURCE_STATION_ID] == "30119"
         assert attrs[CONF_SOURCE_STATION_NAME] == "Jægerspris Kignæs Havn"
         assert attrs[CONF_SOURCE_TYPE] == "backup"
-
-    def test_backup_sourced_name_suffix(
-        self,
-        mock_coordinator: MagicMock,
-        mock_config_entry_options: dict[str, Any],
-    ) -> None:
-        """Test backup-sourced sensors can include the backup station name."""
-        description = next(s for s in SENSOR_TYPES if s.key == "radia_glob")
-        mock_coordinator.data = {
-            "observations": {
-                "radia_glob": {
-                    "value": 240.0,
-                    "observed": "2024-01-15T12:00:00Z",
-                    "source_station_id": "06187",
-                    "source_station_name": "Kobenhavns Toldbod",
-                    "source_type": "backup",
-                }
-            },
-            "last_updated": datetime(2024, 1, 15, 12, 0, 0, tzinfo=UTC),
-        }
-        entry = MockConfigEntry(
-            domain=DOMAIN,
-            title="Landbohojskolen + backups",
-            data={
-                "setup_type": "advanced",
-                CONF_STATION_ID: "06186",
-                CONF_STATION_NAME: "Landbohojskolen",
-                CONF_BACKUP_STATIONS: [
-                    {
-                        CONF_STATION_ID: "06187",
-                        CONF_STATION_NAME: "Kobenhavns Toldbod",
-                        CONF_BACKUP_PARAMETERS: ["radia_glob"],
-                        CONF_BACKUP_STATION_NAME_SUFFIX: True,
-                    }
-                ],
-            },
-            options=mock_config_entry_options,
-        )
-
-        sensor = DMISensor(
-            coordinator=mock_coordinator,
-            config_entry=entry,
-            entity_description=description,
-        )
-
-        assert sensor.name == "Solar Radiation - Kobenhavns Toldbod"
+        assert sensor.device_info["model"] == "Sea Level Station 30121"
 
 
 class TestDMILastFetchSensor:
     """Test cases for the last-fetch diagnostic sensor."""
 
-    @pytest.fixture
-    def mock_coordinator(
-        self,
-        mock_coordinator_data: dict[str, Any],
-    ) -> MagicMock:
-        """Create a mock coordinator."""
-        coordinator = MagicMock(spec=DMIDataUpdateCoordinator)
-        coordinator.data = mock_coordinator_data
-        return coordinator
-
     def test_last_fetch_sensor_native_value(
         self,
-        mock_coordinator: MagicMock,
         mock_config_entry: MockConfigEntry,
+        mock_coordinator_data: dict[str, Any],
     ) -> None:
         """Test last fetch sensor uses coordinator last_updated."""
         sensor = DMILastFetchSensor(
-            coordinator=mock_coordinator,
-            config_entry=mock_config_entry,
+            make_coordinator(mock_config_entry, mock_coordinator_data), mock_config_entry
         )
 
-        assert sensor.native_value == datetime(2024, 1, 15, 12, 0, 0, tzinfo=UTC)
+        assert sensor.native_value == LAST_UPDATED
+        assert sensor.unique_id == f"{mock_config_entry.entry_id}_last_fetch"
         assert sensor.entity_description == LAST_FETCH_SENSOR
         assert sensor.entity_description.device_class == SensorDeviceClass.TIMESTAMP
         assert sensor.entity_description.entity_category == EntityCategory.DIAGNOSTIC
@@ -272,90 +267,52 @@ class TestDMITidewaterSensor:
 
     def test_predicted_level_exposes_series_and_extremes(self) -> None:
         """Test the main prediction sensor includes the rolling forecast."""
-        coordinator = MagicMock(spec=DMIDataUpdateCoordinator)
-        coordinator.data = {
-            "tidewater_forecast": [
-                {
-                    "value": 12.1,
-                    "prediction_time": "2026-07-25T09:40:00Z",
-                    "prediction_type": "10minutes",
-                    "created": "2026-03-23T10:18:26Z",
-                    "station_id": "29393",
-                },
-                {
-                    "value": 16.2,
-                    "prediction_time": "2026-07-25T09:47:00Z",
-                    "prediction_type": "maximum",
-                    "created": "2026-03-23T09:30:10Z",
-                    "station_id": "29393",
-                },
-                {
-                    "value": -14.1,
-                    "prediction_time": "2026-07-25T16:07:00Z",
-                    "prediction_type": "minimum",
-                    "created": "2026-03-23T09:30:10Z",
-                    "station_id": "29393",
-                },
-            ],
-            "last_updated": datetime(2026, 7, 25, 9, 35, tzinfo=UTC),
-        }
-        entry = MockConfigEntry(
-            domain=DOMAIN,
-            title="Korsør",
-            data={
-                "setup_type": "sea",
-                CONF_STATION_ID: "30017",
-                CONF_STATION_NAME: "Korsør",
-                CONF_TIDEWATER_STATION_ID: "29393",
-                CONF_TIDEWATER_STATION_NAME: "Korsør",
-                CONF_LOW_ASTRONOMICAL_TIDE: -23.8,
-                CONF_MEAN_LOW_WATER_SPRING: -15.0,
-            },
+        entry = _sea_entry(**TIDEWATER_ENTRY_DATA)
+        data = {"tidewater_forecast": TIDE_PREDICTIONS, "last_updated": SEA_LAST_UPDATED}
+        sensor = DMITidewaterSensor(
+            make_coordinator(entry, data),
+            entry,
+            _description(TIDEWATER_SENSOR_TYPES, "predicted_sea_level"),
         )
-        description = next(
-            item for item in TIDEWATER_SENSOR_TYPES if item.key == "predicted_sea_level"
-        )
-
-        sensor = DMITidewaterSensor(coordinator, entry, description)
 
         assert sensor.native_value == 12.1
-        assert sensor.extra_state_attributes["prediction_time"] == ("2026-07-25T09:40:00Z")
-        assert sensor.extra_state_attributes["forecast"] == [
-            {"datetime": "2026-07-25T09:40:00Z", "value": 12.1}
-        ]
-        assert sensor.extra_state_attributes["next_high_tide"] == {
-            "datetime": "2026-07-25T09:47:00Z",
-            "value": 16.2,
+        assert sensor.extra_state_attributes == {
+            CONF_TIDEWATER_STATION_ID: "29393",
+            CONF_TIDEWATER_STATION_NAME: "Korsør",
+            "prediction_time": "2026-07-25T09:40:00Z",
+            "prediction_created_time": "2026-03-23T10:18:26Z",
+            CONF_LOW_ASTRONOMICAL_TIDE: -23.8,
+            CONF_MEAN_LOW_WATER_SPRING: -15.0,
+            "forecast": [{"datetime": "2026-07-25T09:40:00Z", "value": 12.1}],
+            "next_high_tide": {"datetime": "2026-07-25T09:47:00Z", "value": 16.2},
+            "next_low_tide": {"datetime": "2026-07-25T16:07:00Z", "value": -14.1},
+            "last_updated": SEA_LAST_UPDATED.isoformat(),
         }
-        assert sensor.extra_state_attributes["next_low_tide"] == {
-            "datetime": "2026-07-25T16:07:00Z",
-            "value": -14.1,
-        }
-        assert sensor.extra_state_attributes[CONF_LOW_ASTRONOMICAL_TIDE] == -23.8
+
+    def test_high_tide_sensor_shows_first_maximum(self) -> None:
+        """Test the extreme-tide sensors expose only their own prediction."""
+        entry = _sea_entry(**TIDEWATER_ENTRY_DATA)
+        sensor = DMITidewaterSensor(
+            make_coordinator(entry, {"tidewater_forecast": TIDE_PREDICTIONS}),
+            entry,
+            _description(TIDEWATER_SENSOR_TYPES, "next_high_tide"),
+        )
+
+        assert sensor.native_value == 16.2
+        assert sensor.extra_state_attributes["prediction_time"] == "2026-07-25T09:47:00Z"
+        assert "forecast" not in sensor.extra_state_attributes
 
     def test_tide_sensor_handles_unavailable_coordinator(self) -> None:
         """Test tide prediction sensors are unavailable before coordinator data."""
-        coordinator = MagicMock(spec=DMIDataUpdateCoordinator)
-        coordinator.data = None
-        entry = MockConfigEntry(
-            domain=DOMAIN,
-            title="Korsør",
-            data={
-                "setup_type": "sea",
-                CONF_STATION_ID: "30017",
-                CONF_STATION_NAME: "Korsør",
-            },
+        entry = _sea_entry()
+        sensor = DMITidewaterSensor(
+            make_coordinator(entry),
+            entry,
+            _description(TIDEWATER_SENSOR_TYPES, "predicted_sea_level"),
         )
-        description = next(
-            item for item in TIDEWATER_SENSOR_TYPES if item.key == "predicted_sea_level"
-        )
-
-        sensor = DMITidewaterSensor(coordinator, entry, description)
 
         assert sensor.native_value is None
-        assert sensor.extra_state_attributes["forecast"] == []
-        assert "next_high_tide" not in sensor.extra_state_attributes
-        assert "next_low_tide" not in sensor.extra_state_attributes
+        assert sensor.extra_state_attributes == {"forecast": []}
 
 
 class TestDMIDKSSForecastSensor:
@@ -363,66 +320,36 @@ class TestDMIDKSSForecastSensor:
 
     def test_dkss_sensor_exposes_hourly_range_and_extremes(self) -> None:
         """Test DKSS state and forecast metadata."""
-        coordinator = MagicMock(spec=DMIDataUpdateCoordinator)
-        coordinator.data = {
-            "dkss_forecast": {
-                "collection_id": "dkss_idw",
-                "model_latitude": 55.329,
-                "model_longitude": 11.146,
-                "forecast": [
-                    {"datetime": "2026-07-25T10:00:00Z", "value": 12.3},
-                    {"datetime": "2026-07-25T11:00:00Z", "value": 18.4},
-                    {"datetime": "2026-07-25T12:00:00Z", "value": 8.2},
-                ],
-            },
-            "last_updated": datetime(2026, 7, 25, 9, 35, tzinfo=UTC),
-        }
-        entry = MockConfigEntry(
-            domain=DOMAIN,
-            title="Korsør",
-            data={
-                "setup_type": "sea",
-                CONF_STATION_ID: "30017",
-                CONF_STATION_NAME: "Korsør",
-            },
-        )
-
-        sensor = DMIDKSSForecastSensor(coordinator, entry)
+        entry = _sea_entry()
+        data = {"dkss_forecast": DKSS_FORECAST, "last_updated": SEA_LAST_UPDATED}
+        sensor = DMIDKSSForecastSensor(make_coordinator(entry, data), entry)
 
         assert sensor.entity_description == DKSS_FORECAST_SENSOR
         assert sensor.native_value == 12.3
-        assert sensor.extra_state_attributes["forecast_time"] == ("2026-07-25T10:00:00Z")
-        assert sensor.extra_state_attributes["forecast_high"] == {
-            "datetime": "2026-07-25T11:00:00Z",
-            "value": 18.4,
+        assert sensor.extra_state_attributes == {
+            "forecast_type": "weather-driven storm-surge model",
+            "reference": "deviation from mean sea level",
+            "model_collection": "dkss_idw",
+            "model_latitude": 55.329,
+            "model_longitude": 11.146,
+            "forecast": DKSS_FORECAST["forecast"],
+            "forecast_high": {"datetime": "2026-07-25T11:00:00Z", "value": 18.4},
+            "forecast_low": {"datetime": "2026-07-25T12:00:00Z", "value": 8.2},
+            "forecast_time": "2026-07-25T10:00:00Z",
+            "last_updated": SEA_LAST_UPDATED.isoformat(),
         }
-        assert sensor.extra_state_attributes["forecast_low"] == {
-            "datetime": "2026-07-25T12:00:00Z",
-            "value": 8.2,
-        }
-        assert sensor.extra_state_attributes["model_collection"] == "dkss_idw"
-        assert sensor.extra_state_attributes["reference"] == ("deviation from mean sea level")
 
     def test_dkss_sensor_handles_unavailable_coordinator(self) -> None:
         """Test DKSS sensor gracefully handles unavailable forecast data."""
-        coordinator = MagicMock(spec=DMIDataUpdateCoordinator)
-        coordinator.data = None
-        entry = MockConfigEntry(
-            domain=DOMAIN,
-            title="Korsør",
-            data={
-                "setup_type": "sea",
-                CONF_STATION_ID: "30017",
-                CONF_STATION_NAME: "Korsør",
-            },
-        )
-
-        sensor = DMIDKSSForecastSensor(coordinator, entry)
+        entry = _sea_entry()
+        sensor = DMIDKSSForecastSensor(make_coordinator(entry), entry)
 
         assert sensor.native_value is None
-        assert sensor.extra_state_attributes["forecast"] == []
-        assert "forecast_high" not in sensor.extra_state_attributes
-        assert "forecast_low" not in sensor.extra_state_attributes
+        assert sensor.extra_state_attributes == {
+            "forecast_type": "weather-driven storm-surge model",
+            "reference": "deviation from mean sea level",
+            "forecast": [],
+        }
 
 
 class TestSensorTypes:
@@ -563,13 +490,8 @@ class TestDMISensorIntegration:
             domain=DOMAIN,
             title="Korsør",
             data={
-                "setup_type": "sea",
-                CONF_STATION_ID: "30017",
-                CONF_STATION_NAME: "Korsør",
-                CONF_TIDEWATER_STATION_ID: "29393",
-                CONF_TIDEWATER_STATION_NAME: "Korsør",
-                CONF_LOW_ASTRONOMICAL_TIDE: -23.8,
-                CONF_MEAN_LOW_WATER_SPRING: -15.0,
+                **SEA_ENTRY_DATA,
+                **TIDEWATER_ENTRY_DATA,
                 "latitude": 55.33,
                 "longitude": 11.14,
                 "use_coordinates": False,
@@ -592,47 +514,13 @@ class TestDMISensorIntegration:
                 },
             }
         )
-        mock_dmi_api.get_tidewater_forecast = AsyncMock(
-            return_value=[
-                {
-                    "value": 12.1,
-                    "prediction_time": "2026-07-25T09:40:00Z",
-                    "prediction_type": "10minutes",
-                    "created": "2026-03-23T10:18:26Z",
-                    "station_id": "29393",
-                },
-                {
-                    "value": 16.2,
-                    "prediction_time": "2026-07-25T09:47:00Z",
-                    "prediction_type": "maximum",
-                    "created": "2026-03-23T09:30:10Z",
-                    "station_id": "29393",
-                },
-                {
-                    "value": -14.1,
-                    "prediction_time": "2026-07-25T16:07:00Z",
-                    "prediction_type": "minimum",
-                    "created": "2026-03-23T09:30:10Z",
-                    "station_id": "29393",
-                },
-            ]
-        )
-        mock_dmi_api.get_dkss_forecast = AsyncMock(
-            return_value={
-                "collection_id": "dkss_idw",
-                "model_latitude": 55.329,
-                "model_longitude": 11.146,
-                "forecast": [
-                    {"datetime": "2026-07-25T10:00:00Z", "value": 12.3},
-                    {"datetime": "2026-07-25T11:00:00Z", "value": 18.4},
-                ],
-            }
-        )
+        mock_dmi_api.get_tidewater_forecast = AsyncMock(return_value=TIDE_PREDICTIONS)
+        mock_dmi_api.get_dkss_forecast = AsyncMock(return_value=DKSS_FORECAST)
         entry.add_to_hass(hass)
 
         with patch(
             "custom_components.dmi.coordinator.dt_util.utcnow",
-            return_value=datetime(2026, 7, 25, 9, 35, tzinfo=UTC),
+            return_value=SEA_LAST_UPDATED,
         ):
             await hass.config_entries.async_setup(entry.entry_id)
             await hass.async_block_till_done()

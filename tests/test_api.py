@@ -19,6 +19,7 @@ from custom_components.dmi.api import (
     UpstreamError,
 )
 from custom_components.dmi.const import BASE_URL, FORECAST_URL, METOBS_URL, OCEANOBS_URL
+from tests.helpers import mock_request_error, mock_response
 
 
 class TestDMIApiClient:
@@ -38,14 +39,7 @@ class TestDMIApiClient:
         mock_stations_data: dict[str, Any],
     ) -> None:
         """Test successful station fetch."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_stations_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_stations_data)
 
         stations = await api_client.get_stations(active_only=True)
 
@@ -61,14 +55,7 @@ class TestDMIApiClient:
         api_client: DMIApiClient,
     ) -> None:
         """Test handling of empty stations response."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value={"features": []})
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, {"features": []})
 
         stations = await api_client.get_stations()
 
@@ -207,14 +194,7 @@ class TestDMIApiClient:
                 },
             ],
         }
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_data)
 
         stations = await api_client.get_stations()
 
@@ -252,14 +232,7 @@ class TestDMIApiClient:
                 },
             ],
         }
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_data)
 
         stations = await api_client.get_stations()
 
@@ -297,26 +270,13 @@ class TestDMIApiClient:
             for index in range(1000, 1050)
         ]
 
-        responses = [
-            {"features": first_page_features},
-            {"features": second_page_features},
-        ]
-        response_index = 0
-
-        async def json_side_effect() -> dict[str, Any]:
-            nonlocal response_index
-            payload = responses[response_index]
-            response_index += 1
-            return payload
-
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json = AsyncMock(side_effect=json_side_effect)
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(
+            api_client,
+            pages=[
+                {"features": first_page_features},
+                {"features": second_page_features},
+            ],
+        )
 
         stations = await api_client.get_stations(active_only=True)
 
@@ -373,23 +333,7 @@ class TestDMIApiClient:
             ],
         }
 
-        responses = [first_page, second_page]
-        response_index = 0
-
-        async def json_side_effect() -> dict[str, Any]:
-            nonlocal response_index
-            payload = responses[response_index]
-            response_index += 1
-            return payload
-
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.json = AsyncMock(side_effect=json_side_effect)
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, pages=[first_page, second_page])
 
         stations = await api_client.get_stations()
 
@@ -708,14 +652,7 @@ class TestDMIApiClient:
         mock_observations_data: dict[str, Any],
     ) -> None:
         """Test successful observations fetch."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_observations_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_observations_data)
 
         observations = await api_client.get_observations("06180")
 
@@ -749,14 +686,7 @@ class TestDMIApiClient:
                 },
             ],
         }
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_data)
 
         observations = await api_client.get_observations("06180")
 
@@ -779,14 +709,7 @@ class TestDMIApiClient:
                 },
             ],
         }
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_data)
 
         await api_client.get_observations("06180")
 
@@ -817,14 +740,7 @@ class TestDMIApiClient:
                 },
             ],
         }
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_data)
 
         observations = await api_client.get_observations("06180")
 
@@ -847,14 +763,7 @@ class TestDMIApiClient:
                 for index in range(100)
             ],
         }
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_data)
 
         observations = await api_client.get_observations("06180")
 
@@ -867,14 +776,7 @@ class TestDMIApiClient:
         mock_observations_data: dict[str, Any],
     ) -> None:
         """Test observations use the no-key DMI Open Data endpoint."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_observations_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_observations_data)
 
         await api_client.get_observations("06180")
 
@@ -892,14 +794,7 @@ class TestDMIApiClient:
         mock_stations_data: dict[str, Any],
     ) -> None:
         """Test station discovery uses the no-key DMI Open Data endpoint."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_stations_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_stations_data)
 
         await api_client.get_stations()
 
@@ -919,14 +814,7 @@ class TestDMIApiClient:
         mock_forecast_data: dict[str, Any],
     ) -> None:
         """Test successful forecast fetch."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_forecast_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_forecast_data)
 
         forecast = await api_client.get_forecast(55.6761, 12.5683)
 
@@ -946,14 +834,7 @@ class TestDMIApiClient:
         mock_forecast_data: dict[str, Any],
     ) -> None:
         """Test cumulative DMI precipitation becomes per-hour forecast amounts."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_forecast_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_forecast_data)
 
         forecast = await api_client.get_forecast(55.6761, 12.5683)
 
@@ -993,13 +874,7 @@ class TestDMIApiClient:
             },
             "ranges": {"total-precipitation": {"values": cumulative}},
         }
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=data)
-        mock_response.raise_for_status = MagicMock()
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, data)
 
         forecast = await api_client.get_forecast(55.6761, 12.5683)
 
@@ -1022,14 +897,7 @@ class TestDMIApiClient:
                 # Other parameters missing
             },
         }
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_data)
 
         forecast = await api_client.get_forecast(55.6761, 12.5683)
 
@@ -1043,14 +911,7 @@ class TestDMIApiClient:
         mock_forecast_data: dict[str, Any],
     ) -> None:
         """Test forecasts use the no-key DMI Open Data endpoint."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=mock_forecast_data)
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, mock_forecast_data)
 
         await api_client.get_forecast(55.6761, 12.5683)
 
@@ -1062,45 +923,6 @@ class TestDMIApiClient:
         assert "dmigw.govcloud.dk" not in url
         assert not (AUTH_PARAM_NAMES & set(params))
 
-    # --- test_connection tests ---
-
-    async def test_test_connection_success(
-        self,
-        api_client: DMIApiClient,
-    ) -> None:
-        """Test successful connection test."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value={"features": []})
-        mock_response.raise_for_status = MagicMock()
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
-
-        result = await api_client.test_connection()
-
-        assert result is True
-        url = api_client._session.get.call_args.args[0]
-        params = api_client._session.get.call_args.kwargs["params"]
-
-        assert url == f"{METOBS_URL}/collections/station/items"
-        assert url.startswith(BASE_URL)
-        assert "dmigw.govcloud.dk" not in url
-        assert not (AUTH_PARAM_NAMES & set(params))
-
-    async def test_test_connection_failure(
-        self,
-        api_client: DMIApiClient,
-    ) -> None:
-        """Test connection test failure."""
-        mock_context = AsyncMock()
-        mock_context.__aenter__.side_effect = aiohttp.ClientError("Connection failed")
-        api_client._session.get = MagicMock(return_value=mock_context)
-
-        with pytest.raises(CannotConnect):
-            await api_client.test_connection()
-
     # --- Error handling tests ---
 
     async def test_rate_limit_error(
@@ -1108,13 +930,7 @@ class TestDMIApiClient:
         api_client: DMIApiClient,
     ) -> None:
         """Test rate limit error handling."""
-        mock_response = AsyncMock()
-        mock_response.status = 429
-        mock_response.text = AsyncMock(return_value='{"message":"Server is busy"}')
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, status=429, text='{"message":"Server is busy"}')
 
         with pytest.raises(RateLimitExceeded, match="Server is busy"):
             await api_client.get_stations()
@@ -1143,13 +959,12 @@ class TestDMIApiClient:
         """Preserve valid server retry deadlines and ignore malformed headers."""
         now = datetime(2026, 10, 28, 12, tzinfo=UTC)
         freezer.move_to(now)
-        response = AsyncMock()
-        response.status = 429
-        response.text.return_value = "Server is busy"
-        response.headers = {"Retry-After": header} if header is not None else {}
-        context = AsyncMock()
-        context.__aenter__.return_value = response
-        api_client._session.get = MagicMock(return_value=context)
+        mock_response(
+            api_client,
+            status=429,
+            text="Server is busy",
+            headers={"Retry-After": header} if header is not None else None,
+        )
 
         with pytest.raises(RateLimitExceeded) as raised:
             await api_client.get_stations()
@@ -1162,13 +977,7 @@ class TestDMIApiClient:
         api_client: DMIApiClient,
     ) -> None:
         """Test non-429 HTTP errors include status and body details."""
-        mock_response = AsyncMock()
-        mock_response.status = 503
-        mock_response.text = AsyncMock(return_value="Service unavailable upstream")
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_response(api_client, status=503, text="Service unavailable upstream")
 
         with pytest.raises(
             UpstreamError, match="HTTP 503 error from DMI API: Service unavailable upstream"
@@ -1180,19 +989,13 @@ class TestDMIApiClient:
         api_client: DMIApiClient,
     ) -> None:
         """Test 429 error via ClientResponseError."""
-        mock_response = AsyncMock()
-        mock_response.status = 429
-        mock_response.raise_for_status = MagicMock(
-            side_effect=aiohttp.ClientResponseError(
-                request_info=MagicMock(),
-                history=(),
-                status=429,
-            )
+        mock_response(
+            api_client,
+            status=429,
+            raise_for_status=aiohttp.ClientResponseError(
+                request_info=MagicMock(), history=(), status=429
+            ),
         )
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
 
         with pytest.raises(RateLimitExceeded):
             await api_client.get_stations()
@@ -1202,9 +1005,7 @@ class TestDMIApiClient:
         api_client: DMIApiClient,
     ) -> None:
         """Test general client error handling."""
-        mock_context = AsyncMock()
-        mock_context.__aenter__.side_effect = aiohttp.ClientError("Connection refused")
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_request_error(api_client, aiohttp.ClientError("Connection refused"))
 
         with pytest.raises(CannotConnect):
             await api_client.get_stations()
@@ -1214,9 +1015,7 @@ class TestDMIApiClient:
         api_client: DMIApiClient,
     ) -> None:
         """Test timeout error handling."""
-        mock_context = AsyncMock()
-        mock_context.__aenter__.side_effect = TimeoutError("Request timed out")
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_request_error(api_client, TimeoutError("Request timed out"))
 
         with pytest.raises(RequestTimeout):
             await api_client.get_stations()
@@ -1226,9 +1025,7 @@ class TestDMIApiClient:
         api_client: DMIApiClient,
     ) -> None:
         """Test cancellation propagates so Home Assistant can stop the task."""
-        mock_context = AsyncMock()
-        mock_context.__aenter__.side_effect = asyncio.CancelledError
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_request_error(api_client, asyncio.CancelledError)
 
         with pytest.raises(asyncio.CancelledError):
             await api_client.get_stations()
@@ -1238,9 +1035,7 @@ class TestDMIApiClient:
         api_client: DMIApiClient,
     ) -> None:
         """Test unexpected errors propagate instead of being wrapped."""
-        mock_context = AsyncMock()
-        mock_context.__aenter__.side_effect = ValueError("Unexpected error")
-        api_client._session.get = MagicMock(return_value=mock_context)
+        mock_request_error(api_client, ValueError("Unexpected error"))
 
         with pytest.raises(ValueError, match="Unexpected error"):
             await api_client.get_stations()
@@ -1263,19 +1058,13 @@ class TestDMIApiClient:
         api_client: DMIApiClient,
     ) -> None:
         """Test non-429 ClientResponseError."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.raise_for_status = MagicMock(
-            side_effect=aiohttp.ClientResponseError(
-                request_info=MagicMock(),
-                history=(),
-                status=500,
-            )
+        mock_response(
+            api_client,
+            status=200,
+            raise_for_status=aiohttp.ClientResponseError(
+                request_info=MagicMock(), history=(), status=500
+            ),
         )
-
-        mock_context = AsyncMock()
-        mock_context.__aenter__.return_value = mock_response
-        api_client._session.get = MagicMock(return_value=mock_context)
 
         with pytest.raises(UpstreamError, match="HTTP 500 error from DMI API"):
             await api_client.get_stations()

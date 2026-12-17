@@ -13,13 +13,12 @@ from tests.ha_test_compat import MockConfigEntry, async_fire_time_changed
 
 async def test_shutdown_cancels_inflight_forecast_retry(
     hass: HomeAssistant,
+    coordinator: DMIDataUpdateCoordinator,
     freezer,
     mock_config_entry: MockConfigEntry,
     mock_api_client: MagicMock,
 ) -> None:
     """Issue #26 retries must not survive an unload and reschedule old requests."""
-    mock_config_entry.add_to_hass(hass)
-    coordinator = DMIDataUpdateCoordinator(hass, mock_config_entry, mock_api_client)
     now = datetime(2026, 10, 26, 12, tzinfo=UTC)
     started = asyncio.Event()
     release = asyncio.Event()
