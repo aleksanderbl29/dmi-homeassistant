@@ -205,7 +205,15 @@ class DMIApiClient:
                 if response.status >= 400:
                     await self._raise_for_error_status(response, url, params)
                 response.raise_for_status()
-                return await response.json()
+                data = await response.json()
+                content_length = (
+                    response.headers.get("Content-Length")
+                    if isinstance(response.headers, Mapping)
+                    else None
+                )
+                if content_length is not None:
+                    _LOGGER.debug("Received response with Content-Length %s", content_length)
+                return data
         except (aiohttp.ContentTypeError, json.JSONDecodeError) as err:
             _LOGGER.error("Invalid JSON response from DMI API: %s", err)
             raise UpstreamError(f"Invalid JSON response from DMI API: {err}") from err

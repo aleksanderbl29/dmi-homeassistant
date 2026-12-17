@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1117,6 +1118,17 @@ class TestDMIApiClient:
 
         with pytest.raises(UpstreamError, match="Invalid JSON response from DMI API"):
             await api_client.get_observations("06180")
+
+    async def test_successful_response_logs_content_length(
+        self, api_client: DMIApiClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Test a successful response logs its Content-Length at debug level."""
+        mock_response(api_client, {"features": []}, headers={"Content-Length": "42"})
+
+        with caplog.at_level(logging.DEBUG, logger="custom_components.dmi.api"):
+            await api_client.get_observations("06180")
+
+        assert "Received response with Content-Length 42" in caplog.text
 
     async def test_client_error(
         self,
