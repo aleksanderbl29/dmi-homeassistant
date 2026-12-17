@@ -956,6 +956,15 @@ class TestDMIApiClient:
         with pytest.raises(TypeError):
             await api_client.get_forecast(55.6761, 12.5683)
 
+    async def test_get_forecast_reads_time_axis_before_ranges(
+        self, api_client: DMIApiClient
+    ) -> None:
+        """Test a malformed domain fails before a malformed range is read, as on main."""
+        mock_response(api_client, {"domain": [], "ranges": {"temperature-2m": None}})
+
+        with pytest.raises(AttributeError, match="'list' object"):
+            await api_client.get_forecast(55.6761, 12.5683)
+
     async def test_get_forecast_skips_malformed_range(
         self,
         api_client: DMIApiClient,

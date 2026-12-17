@@ -573,6 +573,7 @@ class DMIApiClient:
         )
 
         ranges = data.get("ranges", {})
+        time_values = data.get("domain", {}).get("axes", {}).get("t", {}).get("values", [])
         series = {
             field: ranges.get(parameter, {}).get("values", [])
             for field, parameter in FORECAST_PARAMETERS.items()
@@ -598,7 +599,6 @@ class DMIApiClient:
 
         # Values are read per forecast hour, so samples beyond the time axis are ignored.
         hourly: list[dict[str, Any]] = []
-        time_values = data.get("domain", {}).get("axes", {}).get("t", {}).get("values", [])
         for index, time_value in enumerate(time_values):
             entry: dict[str, Any] = {"datetime": time_value}
             for field, values in series.items():
