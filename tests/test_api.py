@@ -201,6 +201,20 @@ class TestDMIApiClient:
         assert len(stations) == 1
         assert stations[0]["stationId"] == "12345"
 
+    @pytest.mark.parametrize("method", ["get_stations", "get_tidewater_stations"])
+    async def test_station_catalog_rejects_null_geometry(
+        self,
+        api_client: DMIApiClient,
+        method: str,
+    ) -> None:
+        """Test a malformed feature fails the catalog even without a station id."""
+        api_client._request = AsyncMock(
+            return_value={"features": [{"properties": {}, "geometry": None}]}
+        )
+
+        with pytest.raises(AttributeError):
+            await getattr(api_client, method)()
+
     async def test_get_stations_consolidates_duplicate_station_ids(
         self,
         api_client: DMIApiClient,
@@ -282,10 +296,12 @@ class TestDMIApiClient:
 
         assert len(stations) == 1050
         assert api_client._session.get.call_count == 2
-        first_call_params = api_client._session.get.call_args_list[0].kwargs["params"]
-        second_call_params = api_client._session.get.call_args_list[1].kwargs["params"]
-        assert first_call_params["offset"] == 0
-        assert second_call_params["offset"] == 1000
+        assert [
+            list(call.kwargs["params"].items()) for call in api_client._session.get.call_args_list
+        ] == [
+            [("limit", 1000), ("offset", 0), ("status", "Active")],
+            [("limit", 1000), ("offset", 1000), ("status", "Active")],
+        ]
 
     async def test_get_stations_pagination_merges_duplicate_ids_across_pages(
         self,
@@ -553,10 +569,13 @@ class TestDMIApiClient:
         }
         request_url, request_params = api_client._request.await_args.args
         assert request_url == f"{FORECAST_URL}/collections/dkss_idw/position"
-        assert request_params["coords"] == "POINT(11.11 55.31)"
-        assert "bbox" not in request_params
-        assert request_params["parameter-name"] == "sea-mean-deviation"
-        assert request_params["datetime"] == ("2026-07-25T10:00:00Z/2026-07-30T10:00:00Z")
+        assert list(request_params.items()) == [
+            ("coords", "POINT(11.11 55.31)"),
+            ("crs", "crs84"),
+            ("parameter-name", "sea-mean-deviation"),
+            ("datetime", "2026-07-25T10:00:00Z/2026-07-30T10:00:00Z"),
+            ("f", "CoverageJSON"),
+        ]
 
     async def test_get_dkss_forecast_falls_back_to_broad_model(
         self,
@@ -906,6 +925,21 @@ class TestDMIApiClient:
                 "precipitation": 0.2,
             }
         ]
+
+    async def test_get_forecast_with_empty_time_axis(
+        self,
+        api_client: DMIApiClient,
+    ) -> None:
+        """Test a forecast without hours ignores its ranges entirely."""
+        mock_response(
+            api_client,
+            {
+                "domain": {"axes": {"t": {"values": []}}},
+                "ranges": {"total-precipitation": {"values": None}},
+            },
+        )
+
+        assert await api_client.get_forecast(55.6761, 12.5683) == {"hourly": []}
 
     async def test_get_forecast_handles_missing_data(
         self,

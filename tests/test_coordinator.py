@@ -377,6 +377,40 @@ class TestDMIDataUpdateCoordinator:
         assert mock_api_client.get_tidewater_forecast.await_count == 2
         assert mock_api_client.get_dkss_forecast.await_count == 2
 
+    async def test_invalid_tide_timestamp_fails_before_dkss_and_backoff_reset(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: MagicMock,
+    ) -> None:
+        """Test cached forecasts are checked in request order, before 429 state clears."""
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={
+                "setup_type": "sea",
+                CONF_STATION_ID: "30017",
+                CONF_STATION_NAME: "Korsør",
+                CONF_TIDEWATER_STATION_ID: "29393",
+                "latitude": 55.33,
+                "longitude": 11.14,
+            },
+        )
+        entry.add_to_hass(hass)
+        coordinator = DMIDataUpdateCoordinator(hass, entry, mock_api_client)
+        mock_api_client.get_sea_observations = AsyncMock(return_value={})
+        mock_api_client.get_tidewater_forecast = AsyncMock(
+            return_value=[{"prediction_time": "2026-07-25T09:40:00", "value": 1.0}]
+        )
+        coordinator._api_state.consecutive_rate_limits = 3
+
+        with (
+            patch("custom_components.dmi.coordinator.asyncio.sleep", new_callable=AsyncMock),
+            pytest.raises(TypeError),
+        ):
+            await coordinator._async_update_data()
+
+        mock_api_client.get_dkss_forecast.assert_not_called()
+        assert coordinator._api_state.consecutive_rate_limits == 3
+
     async def test_advanced_update_merges_backup_observations(
         self,
         advanced_coordinator: DMIDataUpdateCoordinator,

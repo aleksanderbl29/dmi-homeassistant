@@ -120,9 +120,13 @@ def _station_sort_key(props: Mapping[str, Any]) -> tuple[int, str, str]:
     )
 
 
-def _feature_position(feature: Mapping[str, Any]) -> dict[str, Any]:
-    """Return a GeoJSON feature's longitude and latitude, or None when missing."""
-    coordinates = feature.get("geometry", {}).get("coordinates", [None, None])
+def _feature_coordinates(feature: Mapping[str, Any]) -> list[Any]:
+    """Return a GeoJSON feature's [longitude, latitude] coordinates."""
+    return feature.get("geometry", {}).get("coordinates", [None, None])
+
+
+def _position(coordinates: list[Any]) -> dict[str, Any]:
+    """Return longitude and latitude from GeoJSON coordinates, or None when missing."""
     return {
         "longitude": coordinates[0] if len(coordinates) > 0 else None,
         "latitude": coordinates[1] if len(coordinates) > 1 else None,
@@ -295,6 +299,7 @@ class DMIApiClient:
 
         async for feature in self._paged_features(f"{api_url}/collections/station/items", params):
             props = feature.get("properties", {})
+            coordinates = _feature_coordinates(feature)
             station_id = props.get("stationId")
             if not station_id:
                 continue
@@ -304,7 +309,7 @@ class DMIApiClient:
             station = {
                 "stationId": station_id,
                 "name": props.get("name"),
-                **_feature_position(feature),
+                **_position(coordinates),
                 "type": props.get("type"),
                 "parameterId": _unique_parameter_ids(props.get("parameterId")),
                 "validTo": props.get("validTo"),
@@ -342,6 +347,7 @@ class DMIApiClient:
             f"{OCEANOBS_URL}/collections/tidewaterstation/items"
         ):
             props = feature.get("properties", {})
+            coordinates = _feature_coordinates(feature)
             station_id = props.get("stationId")
             if not station_id:
                 continue
@@ -350,7 +356,7 @@ class DMIApiClient:
                     "stationId": str(station_id),
                     "name": props.get("name"),
                     "country": props.get("country"),
-                    **_feature_position(feature),
+                    **_position(coordinates),
                     "lowAstronomicalTide": props.get("lowAstronomicalTide"),
                     "meanLowWaterSpring": props.get("meanLowWaterSpring"),
                 }
@@ -574,6 +580,8 @@ class DMIApiClient:
         )
 
         time_values = data.get("domain", {}).get("axes", {}).get("t", {}).get("values", [])
+        if not time_values:
+            return {"hourly": []}
         ranges = data.get("ranges", {})
         # Samples beyond the time axis belong to no forecast hour and are ignored.
         series = {

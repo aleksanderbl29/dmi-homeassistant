@@ -466,11 +466,25 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.longitude,
                 )
                 observations = await self._async_fetch_observations()
-                if self.setup_type == SETUP_TYPE_SEA:
-                    await self._async_refresh_sea_forecasts(now)
+
+                is_sea = self.setup_type == SETUP_TYPE_SEA
+                if is_sea and self.tidewater_station_id and self._tidewater.is_due(now):
+                    await self._async_refresh_tidewater_forecast(now)
+                tidewater_forecast = self._current_tidewater_forecast(now)
+
+                if (
+                    is_sea
+                    and self.latitude is not None
+                    and self.longitude is not None
+                    and self._dkss.is_due(now)
+                ):
+                    await self._async_refresh_dkss_forecast(now)
+                dkss_forecast = self._current_dkss_forecast(now)
+
                 if self.weather_forecast_enabled and self._weather_forecast_due(now):
                     await asyncio.sleep(REQUEST_STAGGER_SECONDS)
                     await self._async_fetch_weather_forecast(now)
+                forecast = self._current_weather_forecast(now)
         except RateLimitExceeded as err:
             self._start_rate_limit_cooldown(err)
             if self.data is None:
@@ -488,9 +502,9 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._api_state.consecutive_rate_limits = 0
         return {
             "observations": observations,
-            "forecast": self._current_weather_forecast(now),
-            "tidewater_forecast": self._current_tidewater_forecast(now),
-            "dkss_forecast": self._current_dkss_forecast(now),
+            "forecast": forecast,
+            "tidewater_forecast": tidewater_forecast,
+            "dkss_forecast": dkss_forecast,
             "last_updated": now,
         }
 
@@ -586,36 +600,36 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
             observations.update(backup_observations)
 
-    async def _async_refresh_sea_forecasts(self, now: datetime) -> None:
-        """Refresh the tide predictions and DKSS forecast when they are due."""
-        if self.tidewater_station_id and self._tidewater.is_due(now):
-            await self._async_refresh_forecast(
-                self._tidewater,
-                now,
-                lambda: self.api.get_tidewater_forecast(
-                    self.tidewater_station_id,
-                    now,
-                    now + timedelta(hours=TIDEWATER_FORECAST_HOURS),
-                ),
-                "Failed to refresh tide predictions for station %s; "
-                "continuing with cached predictions: %s",
+    async def _async_refresh_tidewater_forecast(self, now: datetime) -> None:
+        """Refresh the astronomical tide predictions."""
+        await self._async_refresh_forecast(
+            self._tidewater,
+            now,
+            lambda: self.api.get_tidewater_forecast(
                 self.tidewater_station_id,
-            )
-
-        if self.latitude is not None and self.longitude is not None and self._dkss.is_due(now):
-            await self._async_refresh_forecast(
-                self._dkss,
                 now,
-                lambda: self.api.get_dkss_forecast(
-                    self.latitude,
-                    self.longitude,
-                    now,
-                    now + timedelta(hours=DKSS_FORECAST_HOURS),
-                ),
-                "Failed to refresh DKSS forecast at %s,%s; continuing with cached forecast: %s",
+                now + timedelta(hours=TIDEWATER_FORECAST_HOURS),
+            ),
+            "Failed to refresh tide predictions for station %s; "
+            "continuing with cached predictions: %s",
+            self.tidewater_station_id,
+        )
+
+    async def _async_refresh_dkss_forecast(self, now: datetime) -> None:
+        """Refresh the DKSS storm-surge forecast."""
+        await self._async_refresh_forecast(
+            self._dkss,
+            now,
+            lambda: self.api.get_dkss_forecast(
                 self.latitude,
                 self.longitude,
-            )
+                now,
+                now + timedelta(hours=DKSS_FORECAST_HOURS),
+            ),
+            "Failed to refresh DKSS forecast at %s,%s; continuing with cached forecast: %s",
+            self.latitude,
+            self.longitude,
+        )
 
     @staticmethod
     async def _async_refresh_forecast(
