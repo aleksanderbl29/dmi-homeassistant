@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
-from homeassistant.components.sensor import (
-    SensorDeviceClass,
-    SensorEntity,
-    SensorEntityDescription,
-)
+from homeassistant.components.sensor import SensorEntity, SensorEntityDescription
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
@@ -29,6 +25,7 @@ from .const import (
     CONF_TIDEWATER_STATION_NAME,
     DKSS_FORECAST_SENSOR,
     DOMAIN,
+    FORECAST_STATUS_SENSOR,
     LAST_FETCH_SENSOR,
     SEA_SENSOR_TYPES_BY_KEY,
     SENSOR_TYPES_BY_KEY,
@@ -40,15 +37,6 @@ from .const import (
 )
 from .coordinator import DMIDataUpdateCoordinator
 from .entity import DMIEntity
-
-FORECAST_STATUS_SENSOR = SensorEntityDescription(
-    key="forecast_status",
-    translation_key="forecast_status",
-    device_class=SensorDeviceClass.ENUM,
-    options=["fetching", "retry_scheduled", "available", "no_data"],
-    entity_category=EntityCategory.DIAGNOSTIC,
-    icon="mdi:weather-clock",
-)
 
 # Observation metadata exposed as state attributes: (observation key, attribute).
 OBSERVATION_ATTRIBUTES = (
@@ -70,13 +58,15 @@ async def async_setup_entry(
     descriptions = SEA_SENSOR_TYPES_BY_KEY if is_sea else SENSOR_TYPES_BY_KEY
     coordinator.known_sensor_keys = set()
 
-    def new_observation_sensors() -> list[DMISensor]:
-        """Create sensors for supported observations that have no entity yet."""
+    def new_observation_sensors(keys: Iterable[str]) -> list[DMISensor]:
+        """Create sensors, in the given key order, for new supported observations."""
         observations = (coordinator.data or {}).get("observations", {})
         new_keys = [
             key
-            for key in descriptions
-            if key in observations and key not in coordinator.known_sensor_keys
+            for key in keys
+            if key in descriptions
+            and key in observations
+            and key not in coordinator.known_sensor_keys
         ]
         coordinator.known_sensor_keys.update(new_keys)
         return [DMISensor(coordinator, config_entry, descriptions[key]) for key in new_keys]
@@ -84,7 +74,7 @@ async def async_setup_entry(
     entities: list[DMIBaseSensor] = [DMILastFetchSensor(coordinator, config_entry)]
     if coordinator.weather_forecast_enabled:
         entities.append(DMIForecastStatusSensor(coordinator, config_entry))
-    entities.extend(new_observation_sensors())
+    entities.extend(new_observation_sensors(descriptions))
     if is_sea and coordinator.tidewater_station_id:
         entities.extend(
             DMITidewaterSensor(coordinator, config_entry, description)
@@ -97,7 +87,8 @@ async def async_setup_entry(
     @callback
     def _async_add_new_observation_sensors() -> None:
         """Add sensors for parameters a station starts reporting after setup."""
-        if new_entities := new_observation_sensors():
+        observations = (coordinator.data or {}).get("observations", {})
+        if new_entities := new_observation_sensors(sorted(observations)):
             async_add_entities(new_entities, True)
 
     config_entry.async_on_unload(coordinator.async_add_listener(_async_add_new_observation_sensors))

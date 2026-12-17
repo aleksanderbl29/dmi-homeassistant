@@ -13,6 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 
+from custom_components.dmi import sensor as sensor_platform
 from custom_components.dmi.const import (
     CONF_BACKUP_STATION_NAME_SUFFIX,
     CONF_BACKUP_STATIONS,
@@ -240,6 +241,46 @@ class TestDMISensor:
         assert attrs[CONF_SOURCE_STATION_NAME] == "Jægerspris Kignæs Havn"
         assert attrs[CONF_SOURCE_TYPE] == "backup"
         assert sensor.device_info["model"] == "Sea Level Station 30121"
+
+
+class TestSensorSetup:
+    """Test which observation sensors the platform creates, and in what order."""
+
+    async def test_sensor_creation_order(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """Setup follows the catalog order; later arrivals are added alphabetically."""
+        observation = {"value": 1.0, "observed": "2024-01-15T12:00:00Z"}
+        coordinator = make_coordinator(
+            mock_config_entry,
+            {"observations": {"cloud_cover": observation, "temp_dry": observation}},
+        )
+        hass.data[DOMAIN] = {mock_config_entry.entry_id: coordinator}
+        add_entities = MagicMock()
+
+        await sensor_platform.async_setup_entry(hass, mock_config_entry, add_entities)
+        initial = [entity.entity_description.key for entity in add_entities.call_args.args[0]]
+        update_listener = coordinator.async_add_listener.call_args.args[0]
+        coordinator.data = {
+            "observations": {
+                **coordinator.data["observations"],
+                "temp_dry": observation,
+                "visibility": observation,
+                "radia_glob": observation,
+                "unsupported": observation,
+            }
+        }
+        update_listener()
+        update_listener()
+
+        assert initial == ["last_fetch", "forecast_status", "temp_dry", "cloud_cover"]
+        assert add_entities.call_count == 2
+        assert [entity.entity_description.key for entity in add_entities.call_args.args[0]] == [
+            "radia_glob",
+            "visibility",
+        ]
 
 
 class TestDMILastFetchSensor:

@@ -76,8 +76,10 @@ MAX_UNAVAILABLE_FORECAST_RETRY_INTERVAL = timedelta(minutes=5)
 # UpstreamError and RequestTimeout.
 REQUEST_ERRORS = (CannotConnect, RateLimitExceeded, TimeoutError)
 
-# How a failed observation refresh is logged and reported, most specific first:
+# How a failed observation refresh is logged and reported, as
 # (error type, warning when cached data is served, UpdateFailed prefix).
+# The first matching type wins, so subclasses must precede CannotConnect, and
+# together the types must cover every error _cached_data_or_raise is given.
 _REFRESH_FAILURES: tuple[tuple[type[Exception], str, str], ...] = (
     (
         UpstreamError,

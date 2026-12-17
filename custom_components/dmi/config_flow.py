@@ -670,6 +670,8 @@ class DMIConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _store_sea_observation_station(self, station: Mapping[str, Any]) -> None:
         """Store the selected observation source in the pending sea entry."""
+        if self._sea_primary is None:
+            return
         self._sea_primary.update(
             _station_details(
                 station,
@@ -682,6 +684,8 @@ class DMIConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _distance_from_sea_station(self, station: Mapping[str, Any]) -> float:
         """Return a station's distance from the selected sea station, or infinity."""
+        if self._sea_primary is None:
+            return math.inf
         try:
             return _distance_km(
                 float(self._sea_primary[CONF_LATITUDE]),

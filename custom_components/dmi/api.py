@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
@@ -122,7 +122,7 @@ def _station_sort_key(props: Mapping[str, Any]) -> tuple[int, str, str]:
 
 def _feature_position(feature: Mapping[str, Any]) -> dict[str, Any]:
     """Return a GeoJSON feature's longitude and latitude, or None when missing."""
-    coordinates = (feature.get("geometry") or {}).get("coordinates") or []
+    coordinates = feature.get("geometry", {}).get("coordinates", [None, None])
     return {
         "longitude": coordinates[0] if len(coordinates) > 0 else None,
         "latitude": coordinates[1] if len(coordinates) > 1 else None,
@@ -141,7 +141,12 @@ def _datetime_range(start: datetime, end: datetime) -> str:
     return f"{_rfc3339(start)}/{_rfc3339(end)}"
 
 
-def _position_params(latitude: float, longitude: float, parameter_names: str) -> dict[str, str]:
+def _position_params(
+    latitude: float,
+    longitude: float,
+    parameter_names: str,
+    **filters: str,
+) -> dict[str, str]:
     """Build a Forecast EDR position query for one coordinate.
 
     https://www.dmi.dk/friedata/dokumentation/forecast-data-edr-api
@@ -150,6 +155,7 @@ def _position_params(latitude: float, longitude: float, parameter_names: str) ->
         "coords": f"POINT({longitude} {latitude})",
         "crs": "crs84",
         "parameter-name": parameter_names,
+        **filters,
         "f": "CoverageJSON",
     }
 
@@ -268,7 +274,7 @@ class DMIApiClient:
         offset = 0
         while True:
             data = await self._request(
-                url, {**(params or {}), "limit": PAGE_SIZE, "offset": offset}
+                url, {"limit": PAGE_SIZE, "offset": offset, **(params or {})}
             )
             features = data.get("features", [])
             for feature in features:
@@ -490,13 +496,12 @@ class DMIApiClient:
 
         cell_count = len(x_values) * len(y_values)
 
-        def cell_series(cell_index: int) -> list[tuple[Any, Any]]:
-            """Return (time, value) pairs of a cell that have a value."""
-            return [
-                (forecast_time, value)
-                for time_index, forecast_time in enumerate(time_values)
-                if (value := _value_at(values, time_index * cell_count + cell_index)) is not None
-            ]
+        def cell_series(cell_index: int) -> Iterator[tuple[Any, Any]]:
+            """Yield the (time, value) pairs of a cell that have a value."""
+            for time_index, forecast_time in enumerate(time_values):
+                value = _value_at(values, time_index * cell_count + cell_index)
+                if value is not None:
+                    yield forecast_time, value
 
         longitude_scale = math.cos(math.radians(latitude))
         wet_cells = [
@@ -508,7 +513,8 @@ class DMIApiClient:
             )
             for y_index, model_latitude in enumerate(y_values)
             for x_index, model_longitude in enumerate(x_values)
-            if cell_series(y_index * len(x_values) + x_index)
+            # A cell is wet (sea, not land) when it has any value; stop at the first.
+            if any(cell_series(y_index * len(x_values) + x_index))
         ]
         if not wet_cells:
             return None
@@ -540,10 +546,12 @@ class DMIApiClient:
         collection_ids = dict.fromkeys(
             (self._dkss_collection_for_position(latitude, longitude), DKSS_FALLBACK_COLLECTION)
         )
-        params = {
-            **_position_params(latitude, longitude, "sea-mean-deviation"),
-            "datetime": _datetime_range(start, end),
-        }
+        params = _position_params(
+            latitude,
+            longitude,
+            "sea-mean-deviation",
+            datetime=_datetime_range(start, end),
+        )
         for collection_id in collection_ids:
             data = await self._request(
                 f"{FORECAST_URL}/collections/{collection_id}/position", params
@@ -565,9 +573,11 @@ class DMIApiClient:
             _position_params(latitude, longitude, ",".join(FORECAST_PARAMETERS.values())),
         )
 
+        time_values = data.get("domain", {}).get("axes", {}).get("t", {}).get("values", [])
         ranges = data.get("ranges", {})
+        # Samples beyond the time axis belong to no forecast hour and are ignored.
         series = {
-            field: ranges.get(parameter, {}).get("values", [])
+            field: ranges.get(parameter, {}).get("values", [])[: len(time_values)]
             for field, parameter in FORECAST_PARAMETERS.items()
         }
         series["precipitation"] = _hourly_amounts(series["precipitation"])
@@ -577,7 +587,6 @@ class DMIApiClient:
         }
 
         hourly: list[dict[str, Any]] = []
-        time_values = data.get("domain", {}).get("axes", {}).get("t", {}).get("values", [])
         for index, time_value in enumerate(time_values):
             entry: dict[str, Any] = {"datetime": time_value}
             for field, values in series.items():

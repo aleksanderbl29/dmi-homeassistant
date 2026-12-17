@@ -881,6 +881,32 @@ class TestDMIApiClient:
         amounts = [entry.get("precipitation") for entry in forecast["hourly"]]
         assert amounts == expected
 
+    async def test_get_forecast_ignores_samples_beyond_time_axis(
+        self,
+        api_client: DMIApiClient,
+    ) -> None:
+        """Test samples without a forecast hour are never converted."""
+        mock_response(
+            api_client,
+            {
+                "domain": {"axes": {"t": {"values": ["2026-11-11T00:00:00Z"]}}},
+                "ranges": {
+                    "total-precipitation": {"values": [0.2, "invalid"]},
+                    "temperature-2m": {"values": [280.15, "invalid"]},
+                },
+            },
+        )
+
+        forecast = await api_client.get_forecast(55.6761, 12.5683)
+
+        assert forecast["hourly"] == [
+            {
+                "datetime": "2026-11-11T00:00:00Z",
+                "temperature": pytest.approx(7.0),
+                "precipitation": 0.2,
+            }
+        ]
+
     async def test_get_forecast_handles_missing_data(
         self,
         api_client: DMIApiClient,
@@ -987,18 +1013,25 @@ class TestDMIApiClient:
     async def test_client_response_error_429(
         self,
         api_client: DMIApiClient,
+        freezer,
     ) -> None:
-        """Test 429 error via ClientResponseError."""
-        mock_response(
+        """Test a raised HTTP 429 ClientResponseError keeps the Retry-After deadline."""
+        now = datetime(2026, 10, 28, 12, tzinfo=UTC)
+        freezer.move_to(now)
+        mock_request_error(
             api_client,
-            status=429,
-            raise_for_status=aiohttp.ClientResponseError(
-                request_info=MagicMock(), history=(), status=429
+            aiohttp.ClientResponseError(
+                request_info=MagicMock(),
+                history=(),
+                status=429,
+                headers={"Retry-After": "120"},
             ),
         )
 
-        with pytest.raises(RateLimitExceeded):
+        with pytest.raises(RateLimitExceeded) as raised:
             await api_client.get_stations()
+
+        assert raised.value.retry_at == now + timedelta(seconds=120)
 
     async def test_client_error(
         self,

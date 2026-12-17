@@ -250,3 +250,12 @@ LAST_FETCH_SENSOR = SensorEntityDescription(
     entity_category=EntityCategory.DIAGNOSTIC,
     icon="mdi:clock-check-outline",
 )
+
+FORECAST_STATUS_SENSOR = SensorEntityDescription(
+    key="forecast_status",
+    translation_key="forecast_status",
+    device_class=SensorDeviceClass.ENUM,
+    options=["fetching", "retry_scheduled", "available", "no_data"],
+    entity_category=EntityCategory.DIAGNOSTIC,
+    icon="mdi:weather-clock",
+)

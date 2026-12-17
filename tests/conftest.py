@@ -621,7 +621,6 @@ def mock_api_client() -> MagicMock:
         }
     )
 
-    client.test_connection = AsyncMock(return_value=True)
     return client
 
 
