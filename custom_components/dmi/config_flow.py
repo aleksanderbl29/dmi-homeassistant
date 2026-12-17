@@ -759,29 +759,28 @@ class DMIConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_fetch_catalog(
         self,
         fetch: Callable[[DMIApiClient], Awaitable[list[dict[str, Any]]]],
+        api_name: str,
         description: str,
     ) -> list[dict[str, Any]] | None:
-        """Fetch a station catalog, logging and returning None on failure."""
+        """Fetch a station catalog from a DMI API, logging and returning None on failure."""
         try:
-            stations = await fetch(DMIApiClient(async_get_clientsession(self.hass)))
+            return await fetch(DMIApiClient(async_get_clientsession(self.hass)))
         except CannotConnect as err:
-            _LOGGER.error("Cannot connect to DMI to fetch %s: %s", description, err)
-            return None
+            _LOGGER.error("Cannot connect to %s: %s", api_name, err)
         except Exception as err:  # pragma: no cover - defensive path
             _LOGGER.exception("Unexpected error fetching %s: %s", description, err)
-            return None
-        _LOGGER.debug("Fetched %d %s", len(stations), description)
-        return stations
+        return None
 
     async def _async_load_stations(self) -> bool:
         """Load the weather station catalog once."""
         if not self._stations:
             self._stations = (
                 await self._async_fetch_catalog(
-                    lambda api: api.get_stations(active_only=True), "weather stations"
+                    lambda api: api.get_stations(active_only=True), "DMI API", "stations"
                 )
                 or []
             )
+            _LOGGER.debug("Fetched %d stations from DMI API", len(self._stations))
         return bool(self._stations)
 
     async def _async_load_tidewater_stations(self) -> bool:
@@ -789,9 +788,14 @@ class DMIConfigFlow(ConfigFlow, domain=DOMAIN):
         if not self._tidewater_stations:
             self._tidewater_stations = (
                 await self._async_fetch_catalog(
-                    lambda api: api.get_tidewater_stations(), "astronomical prediction stations"
+                    lambda api: api.get_tidewater_stations(),
+                    "DMI tidewater API",
+                    "prediction stations",
                 )
                 or []
+            )
+            _LOGGER.debug(
+                "Fetched %d astronomical prediction stations", len(self._tidewater_stations)
             )
         return bool(self._tidewater_stations)
 
@@ -804,7 +808,9 @@ class DMIConfigFlow(ConfigFlow, domain=DOMAIN):
             return True
 
         gauges = await self._async_fetch_catalog(
-            lambda api: api.get_sea_stations(active_only=True), "tide-gauge stations"
+            lambda api: api.get_sea_stations(active_only=True),
+            "DMI oceanObs API",
+            "tide-gauge stations",
         )
         observation_stations = [
             station
@@ -815,6 +821,7 @@ class DMIConfigFlow(ConfigFlow, domain=DOMAIN):
                 for parameter_id in station.get("parameterId", [])
             )
         ]
+        _LOGGER.debug("Fetched %d supported tide-gauge stations", len(observation_stations))
         await self._async_load_tidewater_stations()
 
         stations_by_id = {

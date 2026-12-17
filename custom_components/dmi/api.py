@@ -169,23 +169,6 @@ def _value_at(values: list[Any], index: int) -> Any:
     return values[index] if index < len(values) else None
 
 
-def _hourly_amounts(cumulative: list[Any]) -> list[float | None]:
-    """Convert DMI's cumulative precipitation series into per-step amounts.
-
-    Decimal subtraction keeps 0.3 - 0.2 at 0.1 without imposing a fixed precision.
-    """
-    amounts: list[float | None] = []
-    previous: Decimal | None = None
-    for value in cumulative:
-        if value is None:
-            amounts.append(None)
-            continue
-        current = Decimal(str(value))
-        amounts.append(float(current if previous is None else max(current - previous, 0)))
-        previous = current
-    return amounts
-
-
 def _cloud_cover_percent(value: Any) -> float:
     """Return cloud cover as a percentage, accepting a 0-1 fraction."""
     cover = float(value)
@@ -299,6 +282,7 @@ class DMIApiClient:
 
         async for feature in self._paged_features(f"{api_url}/collections/station/items", params):
             props = feature.get("properties", {})
+            # Read geometry before skipping id-less features, so malformed ones still fail.
             coordinates = _feature_coordinates(feature)
             station_id = props.get("stationId")
             if not station_id:
@@ -579,28 +563,38 @@ class DMIApiClient:
             _position_params(latitude, longitude, ",".join(FORECAST_PARAMETERS.values())),
         )
 
-        time_values = data.get("domain", {}).get("axes", {}).get("t", {}).get("values", [])
-        if not time_values:
-            return {"hourly": []}
         ranges = data.get("ranges", {})
-        # Samples beyond the time axis belong to no forecast hour and are ignored.
         series = {
-            field: ranges.get(parameter, {}).get("values", [])[: len(time_values)]
+            field: ranges.get(parameter, {}).get("values", [])
             for field, parameter in FORECAST_PARAMETERS.items()
         }
-        series["precipitation"] = _hourly_amounts(series["precipitation"])
+        previous_precipitation: Decimal | None = None
+
+        def hourly_precipitation(value: Any) -> float:
+            """Convert DMI's cumulative precipitation into the amount for this hour.
+
+            Decimal subtraction keeps 0.3 - 0.2 at 0.1 without a fixed precision.
+            """
+            nonlocal previous_precipitation
+            current = Decimal(str(value))
+            previous = previous_precipitation
+            previous_precipitation = current
+            return float(current if previous is None else max(current - previous, 0))
+
         conversions = {
             "temperature": lambda kelvin: kelvin - KELVIN_OFFSET,
+            "precipitation": hourly_precipitation,
             "cloud_cover": _cloud_cover_percent,
         }
 
+        # Values are read per forecast hour, so samples beyond the time axis are ignored.
         hourly: list[dict[str, Any]] = []
+        time_values = data.get("domain", {}).get("axes", {}).get("t", {}).get("values", [])
         for index, time_value in enumerate(time_values):
             entry: dict[str, Any] = {"datetime": time_value}
             for field, values in series.items():
-                value = _value_at(values, index)
-                if value is not None:
-                    entry[field] = conversions.get(field, lambda raw: raw)(value)
+                if index < len(values) and values[index] is not None:
+                    entry[field] = conversions.get(field, lambda raw: raw)(values[index])
             hourly.append(entry)
 
         return {"hourly": hourly}

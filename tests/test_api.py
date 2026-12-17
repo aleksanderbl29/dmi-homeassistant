@@ -941,6 +941,36 @@ class TestDMIApiClient:
 
         assert await api_client.get_forecast(55.6761, 12.5683) == {"hourly": []}
 
+    async def test_get_forecast_rejects_null_time_axis(
+        self,
+        api_client: DMIApiClient,
+    ) -> None:
+        """Test a null time axis fails the refresh so a cached forecast is kept."""
+        mock_response(api_client, {"domain": {"axes": {"t": {"values": None}}}})
+
+        with pytest.raises(TypeError):
+            await api_client.get_forecast(55.6761, 12.5683)
+
+    async def test_get_forecast_skips_malformed_range(
+        self,
+        api_client: DMIApiClient,
+    ) -> None:
+        """Test a range without a value list leaves the other fields usable."""
+        mock_response(
+            api_client,
+            {
+                "domain": {"axes": {"t": {"values": ["2026-11-11T00:00:00Z"]}}},
+                "ranges": {
+                    "temperature-2m": {"values": {}},
+                    "wind-speed-10m": {"values": [4.0]},
+                },
+            },
+        )
+
+        forecast = await api_client.get_forecast(55.6761, 12.5683)
+
+        assert forecast == {"hourly": [{"datetime": "2026-11-11T00:00:00Z", "wind_speed": 4.0}]}
+
     async def test_get_forecast_handles_missing_data(
         self,
         api_client: DMIApiClient,
