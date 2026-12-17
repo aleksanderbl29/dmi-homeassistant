@@ -483,6 +483,7 @@ class TestDMIConfigFlow:
             "sun_last1h_glob",
         ]
         assert result["data"][CONF_BACKUP_STATIONS][0][CONF_BACKUP_STATION_NAME_SUFFIX] is True
+        assert result["result"].unique_id == "dmi_advanced_06186_5c40fa7de507"
 
     async def test_advanced_flow_stores_selected_backup_parameter_subset(
         self,
