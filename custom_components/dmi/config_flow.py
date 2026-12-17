@@ -774,29 +774,25 @@ class DMIConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_load_stations(self) -> bool:
         """Load the weather station catalog once."""
         if not self._stations:
-            self._stations = (
-                await self._async_fetch_catalog(
-                    lambda api: api.get_stations(active_only=True), "DMI API", "stations"
-                )
-                or []
+            stations = await self._async_fetch_catalog(
+                lambda api: api.get_stations(active_only=True), "DMI API", "stations"
             )
-            _LOGGER.debug("Fetched %d stations from DMI API", len(self._stations))
+            if stations is not None:
+                _LOGGER.debug("Fetched %d stations from DMI API", len(stations))
+            self._stations = stations or []
         return bool(self._stations)
 
     async def _async_load_tidewater_stations(self) -> bool:
         """Load the astronomical prediction station catalog once."""
         if not self._tidewater_stations:
-            self._tidewater_stations = (
-                await self._async_fetch_catalog(
-                    lambda api: api.get_tidewater_stations(),
-                    "DMI tidewater API",
-                    "prediction stations",
-                )
-                or []
+            stations = await self._async_fetch_catalog(
+                lambda api: api.get_tidewater_stations(),
+                "DMI tidewater API",
+                "prediction stations",
             )
-            _LOGGER.debug(
-                "Fetched %d astronomical prediction stations", len(self._tidewater_stations)
-            )
+            if stations is not None:
+                _LOGGER.debug("Fetched %d astronomical prediction stations", len(stations))
+            self._tidewater_stations = stations or []
         return bool(self._tidewater_stations)
 
     async def _async_load_sea_stations(self) -> bool:
@@ -821,7 +817,8 @@ class DMIConfigFlow(ConfigFlow, domain=DOMAIN):
                 for parameter_id in station.get("parameterId", [])
             )
         ]
-        _LOGGER.debug("Fetched %d supported tide-gauge stations", len(observation_stations))
+        if gauges is not None:
+            _LOGGER.debug("Fetched %d supported tide-gauge stations", len(observation_stations))
         await self._async_load_tidewater_stations()
 
         stations_by_id = {
