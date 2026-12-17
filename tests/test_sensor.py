@@ -288,6 +288,59 @@ class TestSensorSetup:
             "visibility",
         ]
 
+    async def test_later_sensor_discovery_ignores_non_string_keys(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """An unsupported numeric parameter id does not block adding new sensors."""
+        observation = {"value": 1.0, "observed": "2024-01-15T12:00:00Z"}
+        coordinator = make_coordinator(
+            mock_config_entry,
+            {"observations": {101: observation, "temp_dry": observation}},
+        )
+        hass.data[DOMAIN] = {mock_config_entry.entry_id: coordinator}
+        add_entities = MagicMock()
+
+        await sensor_platform.async_setup_entry(hass, mock_config_entry, add_entities)
+        update_listener = coordinator.async_add_listener.call_args.args[0]
+        coordinator.data = {
+            "observations": {**coordinator.data["observations"], "humidity": observation}
+        }
+        update_listener()
+
+        assert [entity.entity_description.key for entity in add_entities.call_args.args[0]] == [
+            "humidity"
+        ]
+
+    async def test_later_sensor_discovery_with_new_non_string_key(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """A numeric parameter id arriving with a new reading does not block it."""
+        observation = {"value": 1.0, "observed": "2024-01-15T12:00:00Z"}
+        coordinator = make_coordinator(
+            mock_config_entry, {"observations": {"temp_dry": observation}}
+        )
+        hass.data[DOMAIN] = {mock_config_entry.entry_id: coordinator}
+        add_entities = MagicMock()
+
+        await sensor_platform.async_setup_entry(hass, mock_config_entry, add_entities)
+        update_listener = coordinator.async_add_listener.call_args.args[0]
+        coordinator.data = {
+            "observations": {
+                **coordinator.data["observations"],
+                101: observation,
+                "humidity": observation,
+            }
+        }
+        update_listener()
+
+        assert [entity.entity_description.key for entity in add_entities.call_args.args[0]] == [
+            "humidity"
+        ]
+
 
 class TestDMILastFetchSensor:
     """Test cases for the last-fetch diagnostic sensor."""

@@ -88,7 +88,8 @@ async def async_setup_entry(
     def _async_add_new_observation_sensors() -> None:
         """Add sensors for parameters a station starts reporting after setup."""
         observations = (coordinator.data or {}).get("observations", {})
-        if new_entities := new_observation_sensors(sorted(observations)):
+        supported = [key for key in observations if key in descriptions]
+        if new_entities := new_observation_sensors(sorted(supported)):
             async_add_entities(new_entities, True)
 
     config_entry.async_on_unload(coordinator.async_add_listener(_async_add_new_observation_sensors))
