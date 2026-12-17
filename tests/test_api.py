@@ -1128,7 +1128,11 @@ class TestDMIApiClient:
         with caplog.at_level(logging.DEBUG, logger="custom_components.dmi.api"):
             await api_client.get_observations("06180")
 
-        assert "Received response with Content-Length 42" in caplog.text
+        assert [
+            record.levelno
+            for record in caplog.records
+            if record.getMessage() == "Received response with Content-Length 42"
+        ] == [logging.DEBUG]
 
     async def test_client_error(
         self,
