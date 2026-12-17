@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1099,6 +1100,23 @@ class TestDMIApiClient:
             await api_client.get_stations()
 
         assert raised.value.retry_at == now + timedelta(seconds=120)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            aiohttp.ContentTypeError(MagicMock(), ()),
+            json.JSONDecodeError("Expecting value", "<html>", 0),
+        ],
+        ids=["content_type", "malformed_body"],
+    )
+    async def test_invalid_json_raises_upstream_error(
+        self, api_client: DMIApiClient, error: Exception
+    ) -> None:
+        """Test an unreadable JSON body becomes a recoverable upstream error."""
+        mock_response(api_client, pages=[error])
+
+        with pytest.raises(UpstreamError, match="Invalid JSON response from DMI API"):
+            await api_client.get_observations("06180")
 
     async def test_client_error(
         self,

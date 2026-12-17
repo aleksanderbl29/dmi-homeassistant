@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from collections.abc import AsyncIterator, Iterator, Mapping
@@ -205,7 +206,7 @@ class DMIApiClient:
                     await self._raise_for_error_status(response, url, params)
                 response.raise_for_status()
                 return await response.json()
-        except aiohttp.ContentTypeError as err:
+        except (aiohttp.ContentTypeError, json.JSONDecodeError) as err:
             _LOGGER.error("Invalid JSON response from DMI API: %s", err)
             raise UpstreamError(f"Invalid JSON response from DMI API: {err}") from err
         except aiohttp.ClientResponseError as err:
