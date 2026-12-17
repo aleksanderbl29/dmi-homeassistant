@@ -240,7 +240,13 @@ class TestDMISensor:
         assert attrs[CONF_SOURCE_STATION_ID] == "30119"
         assert attrs[CONF_SOURCE_STATION_NAME] == "Jægerspris Kignæs Havn"
         assert attrs[CONF_SOURCE_TYPE] == "backup"
-        assert sensor.device_info["model"] == "Sea Level Station 30121"
+        assert sensor.device_info == DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name="Kyndbyværket Havn",
+            manufacturer="Danish Meteorological Institute",
+            model="Sea Level Station 30121",
+            configuration_url="https://www.dmi.dk",
+        )
 
 
 class TestSensorSetup:

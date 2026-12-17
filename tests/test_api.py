@@ -837,6 +837,9 @@ class TestDMIApiClient:
 
         forecast = await api_client.get_forecast(55.6761, 12.5683)
 
+        assert api_client._session.get.call_args.kwargs["params"]["coords"] == (
+            "POINT(12.5683 55.6761)"
+        )
         assert "hourly" in forecast
         assert len(forecast["hourly"]) == 4
 
