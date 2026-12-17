@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -39,9 +39,11 @@ from .const import (
     CONF_STATION_NAME,
     CONF_TIDEWATER_STATION_ID,
     CONF_UPDATE_INTERVAL,
+    DEFAULT_STATION_NAME,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     SETUP_TYPE_ADVANCED,
+    SETUP_TYPE_NORMAL,
     SETUP_TYPE_SEA,
     SOURCE_TYPE_BACKUP,
     SOURCE_TYPE_PRIMARY,
@@ -58,10 +60,10 @@ MAX_RATE_LIMIT_COOLDOWN = timedelta(hours=1)
 # instance. DMI applies fair-use limits across requests, not per coordinator.
 RATE_LIMIT_STATE_KEY = f"{DOMAIN}_api_state"
 
-# Minimum spacing between the two outbound requests in a single update
-# cycle (observations, then forecast), so we never burst two requests
-# back-to-back even though they're both well within normal limits.
+# Minimum spacing between consecutive outbound requests in one update cycle,
+# so requests are never burst back-to-back at DMI.
 REQUEST_STAGGER_SECONDS = 2
+UPDATE_TIMEOUT_SECONDS = 60
 TIDEWATER_FORECAST_HOURS = 24
 DKSS_FORECAST_HOURS = 120
 TIDEWATER_FORECAST_REFRESH_INTERVAL = timedelta(hours=6)
@@ -69,6 +71,96 @@ DKSS_FORECAST_REFRESH_INTERVAL = timedelta(hours=3)
 WEATHER_FORECAST_REFRESH_INTERVAL = timedelta(hours=3)
 WEATHER_FORECAST_RETRY_INTERVAL = timedelta(minutes=1)
 MAX_UNAVAILABLE_FORECAST_RETRY_INTERVAL = timedelta(minutes=5)
+
+# Every failure a DMI request can raise. CannotConnect also covers
+# UpstreamError and RequestTimeout.
+REQUEST_ERRORS = (CannotConnect, RateLimitExceeded, TimeoutError)
+
+# How a failed observation refresh is logged and reported, most specific first:
+# (error type, warning when cached data is served, UpdateFailed prefix).
+_REFRESH_FAILURES: tuple[tuple[type[Exception], str, str], ...] = (
+    (
+        UpstreamError,
+        "DMI upstream API failure while refreshing %s; continuing to serve cached data: %s",
+        "Upstream API error",
+    ),
+    (
+        RequestTimeout,
+        "DMI request timeout while refreshing %s; continuing to serve cached data: %s",
+        "Timeout fetching data",
+    ),
+    (
+        CannotConnect,
+        "Failed to refresh DMI data for %s due to a connection error; "
+        "continuing to serve cached data: %s",
+        "Connection error",
+    ),
+    (
+        TimeoutError,
+        "Timed out refreshing DMI data for %s; continuing to serve cached data: %s",
+        "Timeout fetching data",
+    ),
+)
+
+
+def _optional_float(value: Any) -> float | None:
+    """Return a stored coordinate as a float, keeping None."""
+    return float(value) if value is not None else None
+
+
+def _exponential_backoff(base: timedelta, attempts: int, cap: timedelta) -> timedelta:
+    """Return base doubled for every attempt after the first, capped at cap."""
+    return base * min(2 ** (attempts - 1), cap // base)
+
+
+def _not_before(deadline: datetime, err: RateLimitExceeded) -> datetime:
+    """Respect the server's Retry-After deadline when it is later."""
+    return max(deadline, err.retry_at) if err.retry_at is not None else deadline
+
+
+def _future_items(
+    items: list[dict[str, Any]],
+    timestamp_key: str,
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Return the items whose timestamp has not passed yet."""
+    future_items = []
+    for item in items:
+        timestamp = item.get(timestamp_key)
+        parsed = dt_util.parse_datetime(timestamp) if isinstance(timestamp, str) else None
+        if parsed is not None and parsed >= now:
+            future_items.append(item)
+    return future_items
+
+
+def _with_future_items(
+    payload: dict[str, Any] | None,
+    list_key: str,
+    now: datetime,
+) -> dict[str, Any] | None:
+    """Return a forecast payload with its expired series items removed."""
+    if payload is None:
+        return None
+    return {**payload, list_key: _future_items(payload.get(list_key, []), "datetime", now)}
+
+
+def _annotate_observations(
+    observations: dict[str, Any],
+    *,
+    station_id: str,
+    station_name: str,
+    source_type: str,
+) -> dict[str, Any]:
+    """Attach source station metadata to every observation."""
+    return {
+        parameter_id: {
+            **observation,
+            CONF_SOURCE_STATION_ID: station_id,
+            CONF_SOURCE_STATION_NAME: station_name,
+            CONF_SOURCE_TYPE: source_type,
+        }
+        for parameter_id, observation in observations.items()
+    }
 
 
 @dataclass
@@ -78,6 +170,19 @@ class _SharedApiState:
     update_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     rate_limited_until: datetime | None = None
     consecutive_rate_limits: int = 0
+
+
+@dataclass
+class _ForecastCache:
+    """A forecast product refreshed less often than the observations."""
+
+    refresh_interval: timedelta
+    data: Any = None
+    attempted_at: datetime | None = None
+
+    def is_due(self, now: datetime) -> bool:
+        """Return whether the product should be requested again."""
+        return self.attempted_at is None or now - self.attempted_at >= self.refresh_interval
 
 
 class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -91,48 +196,29 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         config_entry: ConfigEntry,
         api_client: DMIApiClient,
     ) -> None:
-        """Initialize the coordinator.
-
-        Args:
-            hass: Home Assistant instance.
-            config_entry: Config entry for this integration.
-            api_client: DMI API client instance.
-        """
+        """Initialize the coordinator from the config entry's data and options."""
         self.api = api_client
-        self.station_id: str = str(config_entry.data.get(CONF_STATION_ID) or "")
-        self.station_name: str = str(config_entry.data.get(CONF_STATION_NAME) or "DMI Weather")
-        self.setup_type: str = str(config_entry.data.get(CONF_SETUP_TYPE) or "normal")
-        self.has_sea_observations: bool = bool(
-            config_entry.data.get(CONF_HAS_SEA_OBSERVATIONS, True)
-        )
-        self.sea_observation_station_id: str = str(
-            config_entry.data.get(CONF_SEA_OBSERVATION_STATION_ID) or ""
-        )
+        data = config_entry.data
+        options = config_entry.options
+
+        self.station_id: str = str(data.get(CONF_STATION_ID) or "")
+        self.station_name: str = str(data.get(CONF_STATION_NAME) or DEFAULT_STATION_NAME)
+        self.setup_type: str = str(data.get(CONF_SETUP_TYPE) or SETUP_TYPE_NORMAL)
+        self.has_sea_observations: bool = bool(data.get(CONF_HAS_SEA_OBSERVATIONS, True))
+        self.sea_observation_station_id: str = str(data.get(CONF_SEA_OBSERVATION_STATION_ID) or "")
         self.sea_observation_station_name: str = str(
-            config_entry.data.get(CONF_SEA_OBSERVATION_STATION_NAME)
-            or self.sea_observation_station_id
+            data.get(CONF_SEA_OBSERVATION_STATION_NAME) or self.sea_observation_station_id
         )
-        self.tidewater_station_id: str = str(config_entry.data.get(CONF_TIDEWATER_STATION_ID) or "")
-        self.backup_stations: list[dict[str, Any]] = list(
-            config_entry.data.get(CONF_BACKUP_STATIONS, [])
+        self.tidewater_station_id: str = str(data.get(CONF_TIDEWATER_STATION_ID) or "")
+        self.backup_stations: list[dict[str, Any]] = list(data.get(CONF_BACKUP_STATIONS, []))
+        self.latitude: float | None = _optional_float(data.get(CONF_LATITUDE))
+        self.longitude: float | None = _optional_float(data.get(CONF_LONGITUDE))
+        self.include_forecast: bool = self.setup_type != SETUP_TYPE_SEA and options.get(
+            CONF_INCLUDE_FORECAST, True
         )
-
-        # Handle coordinates - ensure they're float or None
-        lat = config_entry.data.get(CONF_LATITUDE)
-        lon = config_entry.data.get(CONF_LONGITUDE)
-        self.latitude: float | None = float(lat) if lat is not None else None
-        self.longitude: float | None = float(lon) if lon is not None else None
-
-        # Get update interval from options or use default
-        update_interval_minutes = config_entry.options.get(
-            CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL // 60
-        )
-        update_interval = timedelta(minutes=update_interval_minutes)
-
-        # Check if forecast is enabled
-        self.include_forecast: bool = (
-            self.setup_type != SETUP_TYPE_SEA
-            and config_entry.options.get(CONF_INCLUDE_FORECAST, True)
+        # The weather forecast is requested for a coordinate, so it needs one.
+        self.weather_forecast_enabled: bool = bool(
+            self.include_forecast and self.latitude is not None and self.longitude is not None
         )
 
         # The state must outlive this coordinator because Home Assistant
@@ -141,15 +227,11 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             RATE_LIMIT_STATE_KEY, _SharedApiState()
         )
 
-        # Forecast products change much less frequently than observations.
-        # Cache them independently so ten-minute sea observations do not
-        # repeatedly request the same forecast data.
-        self._tidewater_forecast: list[dict[str, Any]] | None = None
-        self._tidewater_forecast_attempted_at: datetime | None = None
-        self._dkss_forecast: dict[str, Any] | None = None
-        self._dkss_forecast_attempted_at: datetime | None = None
-        self._weather_forecast: dict[str, Any] | None = None
-        self._weather_forecast_attempted_at: datetime | None = None
+        # Forecast products change much less often than observations, so each
+        # is cached and refreshed on its own interval.
+        self._tidewater = _ForecastCache(TIDEWATER_FORECAST_REFRESH_INTERVAL)
+        self._dkss = _ForecastCache(DKSS_FORECAST_REFRESH_INTERVAL)
+        self._weather = _ForecastCache(WEATHER_FORECAST_REFRESH_INTERVAL)
         self._weather_forecast_retry_at: datetime | None = None
         self._weather_forecast_rate_limits: int = 0
         self._weather_forecast_fetching = False
@@ -163,9 +245,16 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             hass,
             _LOGGER,
             name=f"{DOMAIN} ({self.station_name})",
-            update_interval=update_interval,
+            update_interval=timedelta(
+                minutes=options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL // 60)
+            ),
             config_entry=config_entry,
         )
+
+    @property
+    def _stopping(self) -> bool:
+        """Return whether the entry or Home Assistant is shutting down."""
+        return self._shutdown_requested or self.hass.is_stopping
 
     async def async_shutdown(self) -> None:
         """Cancel scheduled and in-flight forecast retries when unloading the entry."""
@@ -178,6 +267,22 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await asyncio.gather(*pending, return_exceptions=True)
         self._weather_forecast_retry_at = None
 
+    # --- Weather forecast retries ---
+
+    @property
+    def weather_forecast_status(self) -> str:
+        """Return forecast progress independently of observation availability."""
+        if self._weather_forecast_fetching:
+            return "fetching"
+        if self._weather_forecast_retry_at is not None:
+            return "retry_scheduled"
+        return "available" if self._has_hourly_forecast(dt_util.utcnow()) else "no_data"
+
+    @property
+    def weather_forecast_retry_at(self) -> datetime | None:
+        """Return the next scheduled weather forecast retry time."""
+        return self._weather_forecast_retry_at
+
     @callback
     def _cancel_weather_forecast_retry(self) -> None:
         """Cancel the pending forecast retry timer, if present."""
@@ -187,9 +292,10 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @callback
     def _schedule_weather_forecast_retry(self, retry_at: datetime) -> None:
-        """Schedule a forecast request when a failed forecast can be retried."""
+        """Retry the weather forecast at retry_at, replacing any pending retry."""
+        self._weather_forecast_retry_at = retry_at
         self._cancel_weather_forecast_retry()
-        if self._shutdown_requested or self.hass.is_stopping:
+        if self._stopping:
             return
         self._weather_forecast_retry_unsub = async_track_point_in_utc_time(
             self.hass,
@@ -200,12 +306,7 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_retry_weather_forecast(self, _: datetime) -> None:
         """Retry only the failed forecast when its deadline arrives."""
         self._weather_forecast_retry_unsub = None
-        if (
-            self._shutdown_requested
-            or self.hass.is_stopping
-            or self.latitude is None
-            or self.longitude is None
-        ):
+        if self._stopping or not self.weather_forecast_enabled:
             return
 
         task = asyncio.current_task()
@@ -213,124 +314,99 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._weather_forecast_retry_tasks.add(task)
         try:
             async with self._api_state.update_lock:
-                if self._shutdown_requested or self.hass.is_stopping:
+                if self._stopping:
                     return
                 now = dt_util.utcnow()
                 if self._weather_forecast_retry_at is None or now < self._weather_forecast_retry_at:
                     return
 
-                if self._rate_limited_until is not None and now < self._rate_limited_until:
-                    self._weather_forecast_retry_at = self._rate_limited_until
-                    self._schedule_weather_forecast_retry(self._weather_forecast_retry_at)
+                if self._is_rate_limited(now):
+                    self._schedule_weather_forecast_retry(self._api_state.rate_limited_until)
                     self.async_update_listeners()
                     return
 
-                await self._async_fetch_weather_forecast(now, self.latitude, self.longitude)
+                await self._async_fetch_weather_forecast(now)
                 if self.data is not None:
-                    self.data = {
-                        **self.data,
-                        "forecast": self._current_weather_forecast(now),
-                    }
+                    self.data = {**self.data, "forecast": self._current_weather_forecast(now)}
                     self.async_update_listeners()
         finally:
             if task is not None:
                 self._weather_forecast_retry_tasks.discard(task)
 
-    async def _async_fetch_weather_forecast(
-        self, now: datetime, latitude: float, longitude: float
-    ) -> None:
+    async def _async_fetch_weather_forecast(self, now: datetime) -> None:
         """Fetch a forecast while publishing request progress to existing entities."""
         self._weather_forecast_fetching = True
         if self.data is not None:
             self.async_update_listeners()
         try:
-            async with asyncio.timeout(60):
-                self._weather_forecast_attempted_at = now
-                self._weather_forecast = await self.api.get_forecast(latitude, longitude)
+            async with asyncio.timeout(UPDATE_TIMEOUT_SECONDS):
+                self._weather.attempted_at = now
+                self._weather.data = await self.api.get_forecast(self.latitude, self.longitude)
             self._weather_forecast_retry_at = None
             self._weather_forecast_rate_limits = 0
             self._cancel_weather_forecast_retry()
-        except (
-            CannotConnect,
-            RateLimitExceeded,
-            RequestTimeout,
-            UpstreamError,
-            TimeoutError,
-        ) as err:
+        except REQUEST_ERRORS as err:
             self._record_weather_forecast_failure(err)
         finally:
             self._weather_forecast_fetching = False
 
-    @property
-    def weather_forecast_status(self) -> str:
-        """Return forecast progress independently of observation availability."""
-        if self._weather_forecast_fetching:
-            return "fetching"
-        if self._weather_forecast_retry_at is not None:
-            return "retry_scheduled"
-        forecast = self._current_weather_forecast(dt_util.utcnow())
-        return "available" if forecast and forecast.get("hourly") else "no_data"
-
-    @property
-    def weather_forecast_retry_at(self) -> datetime | None:
-        """Return the next scheduled weather forecast retry time."""
-        return self._weather_forecast_retry_at
-
     def _record_weather_forecast_failure(self, err: Exception) -> None:
         """Schedule a forecast retry, backing off when DMI returns HTTP 429."""
-        if self._shutdown_requested or self.hass.is_stopping:
+        if self._stopping:
             return
         now = dt_util.utcnow()
         if isinstance(err, RateLimitExceeded):
             self._weather_forecast_rate_limits += 1
-            multiplier = 2 ** (self._weather_forecast_rate_limits - 1)
-            cached_forecast = self._current_weather_forecast(now)
+            # Back off longer while a usable forecast is still cached.
             retry_cap = (
                 MAX_RATE_LIMIT_COOLDOWN
-                if cached_forecast and cached_forecast.get("hourly")
+                if self._has_hourly_forecast(now)
                 else MAX_UNAVAILABLE_FORECAST_RETRY_INTERVAL
             )
-            delay = WEATHER_FORECAST_RETRY_INTERVAL * min(
-                multiplier, retry_cap // WEATHER_FORECAST_RETRY_INTERVAL
+            delay = _exponential_backoff(
+                WEATHER_FORECAST_RETRY_INTERVAL, self._weather_forecast_rate_limits, retry_cap
             )
+            retry_at = _not_before(now + delay, err)
         else:
             self._weather_forecast_rate_limits = 0
-            delay = WEATHER_FORECAST_RETRY_INTERVAL
+            retry_at = now + WEATHER_FORECAST_RETRY_INTERVAL
 
-        self._weather_forecast_retry_at = now + delay
-        if isinstance(err, RateLimitExceeded) and err.retry_at is not None:
-            self._weather_forecast_retry_at = max(self._weather_forecast_retry_at, err.retry_at)
-        self._schedule_weather_forecast_retry(self._weather_forecast_retry_at)
+        self._schedule_weather_forecast_retry(retry_at)
         _LOGGER.warning(
             "Failed to refresh weather forecast for %s; retrying at %s; "
             "continuing with cached forecast: %s",
             self.station_id,
-            self._weather_forecast_retry_at,
+            retry_at,
             err,
         )
 
-    @property
-    def _rate_limited_until(self) -> datetime | None:
-        """Return the shared rate-limit deadline."""
-        return self._api_state.rate_limited_until
+    def _weather_forecast_due(self, now: datetime) -> bool:
+        """Return whether this update should request the weather forecast."""
+        if self._weather_forecast_retry_at is not None:
+            return now >= self._weather_forecast_retry_at
+        return self._weather.is_due(now)
 
-    @_rate_limited_until.setter
-    def _rate_limited_until(self, value: datetime | None) -> None:
-        """Set the shared rate-limit deadline."""
-        self._api_state.rate_limited_until = value
+    # --- Cached forecast output ---
 
-    def _return_cached_data(
-        self,
-        *,
-        log_message: str,
-        error: Exception,
-    ) -> dict[str, Any] | None:
-        """Return cached coordinator data when available."""
-        if self.data is None:
+    def _current_weather_forecast(self, now: datetime) -> dict[str, Any] | None:
+        """Return weather forecast metadata with unexpired hourly values."""
+        return _with_future_items(self._weather.data, "hourly", now)
+
+    def _has_hourly_forecast(self, now: datetime) -> bool:
+        """Return whether the cached weather forecast still has future hours."""
+        return bool((self._current_weather_forecast(now) or {}).get("hourly"))
+
+    def _current_tidewater_forecast(self, now: datetime) -> list[dict[str, Any]] | None:
+        """Return unexpired astronomical tide predictions."""
+        if self._tidewater.data is None:
             return None
+        return _future_items(self._tidewater.data, "prediction_time", now)
 
-        _LOGGER.warning(log_message, self.station_id, error)
-        return self.data
+    def _current_dkss_forecast(self, now: datetime) -> dict[str, Any] | None:
+        """Return DKSS metadata with unexpired forecast values."""
+        return _with_future_items(self._dkss.data, "forecast", now)
+
+    # --- Updates ---
 
     @staticmethod
     def _empty_data() -> dict[str, Any]:
@@ -343,76 +419,17 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "last_updated": None,
         }
 
-    @staticmethod
-    def _forecast_refresh_due(
-        attempted_at: datetime | None,
-        now: datetime,
-        interval: timedelta,
-    ) -> bool:
-        """Return whether a forecast should be requested again."""
-        return attempted_at is None or now - attempted_at >= interval
+    def _cached_or_empty_data(self) -> dict[str, Any]:
+        """Return the last data, or an empty payload before the first success."""
+        return self.data if self.data is not None else self._empty_data()
 
-    @staticmethod
-    def _future_forecast_items(
-        items: list[dict[str, Any]],
-        timestamp_key: str,
-        now: datetime,
-    ) -> list[dict[str, Any]]:
-        """Remove expired items from cached forecast output."""
-        future_items = []
-        for item in items:
-            timestamp = item.get(timestamp_key)
-            parsed_timestamp = (
-                dt_util.parse_datetime(timestamp) if isinstance(timestamp, str) else None
-            )
-            if parsed_timestamp is not None and parsed_timestamp >= now:
-                future_items.append(item)
-        return future_items
-
-    def _current_tidewater_forecast(
-        self,
-        now: datetime,
-    ) -> list[dict[str, Any]] | None:
-        """Return unexpired astronomical tide predictions."""
-        if self._tidewater_forecast is None:
-            return None
-        return self._future_forecast_items(
-            self._tidewater_forecast,
-            "prediction_time",
-            now,
-        )
-
-    def _current_dkss_forecast(self, now: datetime) -> dict[str, Any] | None:
-        """Return DKSS metadata with unexpired forecast values."""
-        if self._dkss_forecast is None:
-            return None
-        return {
-            **self._dkss_forecast,
-            "forecast": self._future_forecast_items(
-                self._dkss_forecast.get("forecast", []),
-                "datetime",
-                now,
-            ),
-        }
-
-    def _current_weather_forecast(self, now: datetime) -> dict[str, Any] | None:
-        """Return weather forecast metadata with unexpired hourly values."""
-        if self._weather_forecast is None:
-            return None
-        return {
-            **self._weather_forecast,
-            "hourly": self._future_forecast_items(
-                self._weather_forecast.get("hourly", []),
-                "datetime",
-                now,
-            ),
-        }
+    def _is_rate_limited(self, now: datetime) -> bool:
+        """Return whether the shared DMI rate-limit cooldown is active."""
+        until = self._api_state.rate_limited_until
+        return until is not None and now < until
 
     async def _async_update_data(self) -> dict[str, Any]:
-        """Fetch data from DMI API.
-
-        Returns:
-            Dictionary containing observations, forecast, and last_updated timestamp.
+        """Fetch data from DMI, serving cached data when a refresh fails.
 
         Raises:
             UpdateFailed: If data fetch fails and no cached data is available.
@@ -427,21 +444,18 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Fetch data while holding the shared DMI update lock."""
         now = dt_util.utcnow()
 
-        # If we were rate limited recently, skip hitting DMI again this
-        # cycle entirely. Serve cached data instead of raising, so HA
-        # doesn't see a failure and doesn't accelerate its retry backoff.
-        if self._rate_limited_until and now < self._rate_limited_until:
+        # While rate limited, skip DMI entirely and serve cached data instead of
+        # raising, so HA doesn't see a failure and accelerate its retry backoff.
+        if self._is_rate_limited(now):
             _LOGGER.debug(
                 "Skipping update for %s, still in rate-limit cooldown until %s",
                 self.station_id,
-                self._rate_limited_until,
+                self._api_state.rate_limited_until,
             )
-            if self.data is not None:
-                return self.data
-            return self._empty_data()
+            return self._cached_or_empty_data()
 
         try:
-            async with asyncio.timeout(60):
+            async with asyncio.timeout(UPDATE_TIMEOUT_SECONDS):
                 _LOGGER.debug(
                     "Updating DMI data for station %s (forecast enabled=%s, coords=%s,%s)",
                     self.station_id,
@@ -449,229 +463,92 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.latitude,
                     self.longitude,
                 )
-                # Fetch observations from the configured DMI dataset.
+                observations = await self._async_fetch_observations()
                 if self.setup_type == SETUP_TYPE_SEA:
-                    observation_station_id = self.sea_observation_station_id or (
-                        self.station_id if self.has_sea_observations else ""
-                    )
-                    observation_station_name = self.sea_observation_station_name or (
-                        self.station_name if observation_station_id == self.station_id else ""
-                    )
-                    primary_observations = (
-                        await self.api.get_sea_observations(observation_station_id)
-                        if observation_station_id
-                        else {}
-                    )
-                else:
-                    observation_station_id = self.station_id
-                    observation_station_name = self.station_name
-                    primary_observations = await self.api.get_observations(self.station_id)
-                observations = self._annotate_observations(
-                    primary_observations,
-                    station_id=observation_station_id,
-                    station_name=observation_station_name,
-                    source_type=(
-                        SOURCE_TYPE_PRIMARY
-                        if observation_station_id == self.station_id
-                        else SOURCE_TYPE_BACKUP
-                    ),
-                )
-
-                if self.setup_type == SETUP_TYPE_ADVANCED:
-                    await self._async_merge_backup_observations(observations)
-
-                if (
-                    self.setup_type == SETUP_TYPE_SEA
-                    and self.tidewater_station_id
-                    and self._forecast_refresh_due(
-                        self._tidewater_forecast_attempted_at,
-                        now,
-                        TIDEWATER_FORECAST_REFRESH_INTERVAL,
-                    )
-                ):
+                    await self._async_refresh_sea_forecasts(now)
+                if self.weather_forecast_enabled and self._weather_forecast_due(now):
                     await asyncio.sleep(REQUEST_STAGGER_SECONDS)
-                    self._tidewater_forecast_attempted_at = now
-                    try:
-                        self._tidewater_forecast = await self.api.get_tidewater_forecast(
-                            self.tidewater_station_id,
-                            now,
-                            now + timedelta(hours=TIDEWATER_FORECAST_HOURS),
-                        )
-                    except (
-                        CannotConnect,
-                        RateLimitExceeded,
-                        RequestTimeout,
-                        UpstreamError,
-                        TimeoutError,
-                    ) as err:
-                        _LOGGER.warning(
-                            "Failed to refresh tide predictions for station %s; "
-                            "continuing with cached predictions: %s",
-                            self.tidewater_station_id,
-                            err,
-                        )
-                tidewater_forecast = self._current_tidewater_forecast(now)
-
-                if (
-                    self.setup_type == SETUP_TYPE_SEA
-                    and self.latitude is not None
-                    and self.longitude is not None
-                    and self._forecast_refresh_due(
-                        self._dkss_forecast_attempted_at,
-                        now,
-                        DKSS_FORECAST_REFRESH_INTERVAL,
-                    )
-                ):
-                    await asyncio.sleep(REQUEST_STAGGER_SECONDS)
-                    self._dkss_forecast_attempted_at = now
-                    try:
-                        self._dkss_forecast = await self.api.get_dkss_forecast(
-                            self.latitude,
-                            self.longitude,
-                            now,
-                            now + timedelta(hours=DKSS_FORECAST_HOURS),
-                        )
-                    except (
-                        CannotConnect,
-                        RateLimitExceeded,
-                        RequestTimeout,
-                        UpstreamError,
-                        TimeoutError,
-                    ) as err:
-                        _LOGGER.warning(
-                            "Failed to refresh DKSS forecast at %s,%s; "
-                            "continuing with cached forecast: %s",
-                            self.latitude,
-                            self.longitude,
-                            err,
-                        )
-                dkss_forecast = self._current_dkss_forecast(now)
-
-                # Fetch forecast if coordinates are available and enabled.
-                # Stagger this slightly after the observations call so the
-                # two requests in this cycle are never sent back-to-back.
-                if (
-                    self.setup_type != SETUP_TYPE_SEA
-                    and self.include_forecast
-                    and self.latitude is not None
-                    and self.longitude is not None
-                    and (
-                        now >= self._weather_forecast_retry_at
-                        if self._weather_forecast_retry_at is not None
-                        else self._forecast_refresh_due(
-                            self._weather_forecast_attempted_at,
-                            now,
-                            WEATHER_FORECAST_REFRESH_INTERVAL,
-                        )
-                    )
-                ):
-                    await asyncio.sleep(REQUEST_STAGGER_SECONDS)
-                    await self._async_fetch_weather_forecast(now, self.latitude, self.longitude)
-                forecast = self._current_weather_forecast(now)
-
-                # Success: clear the shared cooldown and its exponential
-                # backoff, since DMI is accepting requests again.
-                self._rate_limited_until = None
-                self._api_state.consecutive_rate_limits = 0
-
-                return {
-                    "observations": observations,
-                    "forecast": forecast,
-                    "tidewater_forecast": tidewater_forecast,
-                    "dkss_forecast": dkss_forecast,
-                    "last_updated": now,
-                }
-
+                    await self._async_fetch_weather_forecast(now)
         except RateLimitExceeded as err:
-            self._api_state.consecutive_rate_limits += 1
-            multiplier = 2 ** (self._api_state.consecutive_rate_limits - 1)
-            cooldown = min(
-                RATE_LIMIT_COOLDOWN * multiplier,
-                MAX_RATE_LIMIT_COOLDOWN,
-            )
-            self._rate_limited_until = dt_util.utcnow() + cooldown
-            if err.retry_at is not None:
-                self._rate_limited_until = max(self._rate_limited_until, err.retry_at)
-            _LOGGER.warning(
-                "DMI rate limit hit for %s, pausing all DMI updates for %s until %s",
-                self.station_id,
-                cooldown,
-                self._rate_limited_until,
-            )
-            # If we have prior good data, keep serving it quietly rather
-            # than surfacing an error during the cooldown window.
-            if self.data is not None:
-                return self.data
-            _LOGGER.warning(
-                "Loading entry %s without initial data; DMI will be retried "
-                "on the next scheduled update",
-                self.station_id,
-            )
-            return self._empty_data()
-        except UpstreamError as err:
-            cached_data = self._return_cached_data(
-                log_message=(
-                    "DMI upstream API failure while refreshing %s; "
-                    "continuing to serve cached data: %s"
-                ),
-                error=err,
-            )
-            if cached_data is not None:
-                return cached_data
-            raise UpdateFailed(f"Upstream API error: {err}") from err
-        except RequestTimeout as err:
-            cached_data = self._return_cached_data(
-                log_message=(
-                    "DMI request timeout while refreshing %s; continuing to serve cached data: %s"
-                ),
-                error=err,
-            )
-            if cached_data is not None:
-                return cached_data
-            raise UpdateFailed(f"Timeout fetching data: {err}") from err
-        except CannotConnect as err:
-            cached_data = self._return_cached_data(
-                log_message=(
-                    "Failed to refresh DMI data for %s due to a connection error; "
-                    "continuing to serve cached data: %s"
-                ),
-                error=err,
-            )
-            if cached_data is not None:
-                return cached_data
-            raise UpdateFailed(f"Connection error: {err}") from err
-        except TimeoutError as err:
-            cached_data = self._return_cached_data(
-                log_message=(
-                    "Timed out refreshing DMI data for %s; continuing to serve cached data: %s"
-                ),
-                error=err,
-            )
-            if cached_data is not None:
-                return cached_data
-            raise UpdateFailed(f"Timeout fetching data: {err}") from err
+            self._start_rate_limit_cooldown(err)
+            if self.data is None:
+                _LOGGER.warning(
+                    "Loading entry %s without initial data; DMI will be retried "
+                    "on the next scheduled update",
+                    self.station_id,
+                )
+            return self._cached_or_empty_data()
+        except (CannotConnect, TimeoutError) as err:
+            return self._cached_data_or_raise(err)
 
-    def _annotate_observations(
-        self,
-        observations: dict[str, Any],
-        *,
-        station_id: str,
-        station_name: str,
-        source_type: str,
-    ) -> dict[str, Any]:
-        """Attach source metadata to observations."""
-        annotated: dict[str, Any] = {}
-        for parameter_id, observation in observations.items():
-            annotated[parameter_id] = {
-                **observation,
-                CONF_SOURCE_STATION_ID: station_id,
-                CONF_SOURCE_STATION_NAME: station_name,
-                CONF_SOURCE_TYPE: source_type,
-            }
-        return annotated
+        # DMI is accepting requests again: clear the shared cooldown and backoff.
+        self._api_state.rate_limited_until = None
+        self._api_state.consecutive_rate_limits = 0
+        return {
+            "observations": observations,
+            "forecast": self._current_weather_forecast(now),
+            "tidewater_forecast": self._current_tidewater_forecast(now),
+            "dkss_forecast": self._current_dkss_forecast(now),
+            "last_updated": now,
+        }
+
+    def _start_rate_limit_cooldown(self, err: RateLimitExceeded) -> None:
+        """Pause every DMI entry, backing off exponentially on repeated 429s."""
+        self._api_state.consecutive_rate_limits += 1
+        cooldown = min(
+            RATE_LIMIT_COOLDOWN * 2 ** (self._api_state.consecutive_rate_limits - 1),
+            MAX_RATE_LIMIT_COOLDOWN,
+        )
+        self._api_state.rate_limited_until = _not_before(dt_util.utcnow() + cooldown, err)
+        _LOGGER.warning(
+            "DMI rate limit hit for %s, pausing all DMI updates for %s until %s",
+            self.station_id,
+            cooldown,
+            self._api_state.rate_limited_until,
+        )
+
+    def _cached_data_or_raise(self, err: Exception) -> dict[str, Any]:
+        """Serve cached data after a failed refresh, or fail when there is none."""
+        warning, failure = next(
+            (warning, failure)
+            for error_type, warning, failure in _REFRESH_FAILURES
+            if isinstance(err, error_type)
+        )
+        if self.data is None:
+            raise UpdateFailed(f"{failure}: {err}") from err
+        _LOGGER.warning(warning, self.station_id, err)
+        return self.data
+
+    async def _async_fetch_observations(self) -> dict[str, Any]:
+        """Fetch observations from the configured DMI dataset."""
+        if self.setup_type == SETUP_TYPE_SEA:
+            # Prediction-only sea stations read observations from a nearby gauge.
+            station_id = self.sea_observation_station_id or (
+                self.station_id if self.has_sea_observations else ""
+            )
+            station_name = self.sea_observation_station_name or (
+                self.station_name if station_id == self.station_id else ""
+            )
+            observations = await self.api.get_sea_observations(station_id) if station_id else {}
+        else:
+            station_id = self.station_id
+            station_name = self.station_name
+            observations = await self.api.get_observations(station_id)
+
+        observations = _annotate_observations(
+            observations,
+            station_id=station_id,
+            station_name=station_name,
+            source_type=(
+                SOURCE_TYPE_PRIMARY if station_id == self.station_id else SOURCE_TYPE_BACKUP
+            ),
+        )
+        if self.setup_type == SETUP_TYPE_ADVANCED:
+            await self._async_merge_backup_observations(observations)
+        return observations
 
     async def _async_merge_backup_observations(self, observations: dict[str, Any]) -> None:
-        """Merge selected observations from backup stations into the primary data."""
+        """Fill parameters the primary station lacks from the selected backup stations."""
         for backup in self.backup_stations:
             backup_station_id = str(backup.get(CONF_STATION_ID) or "")
             backup_station_name = str(backup.get(CONF_STATION_NAME) or backup_station_id)
@@ -684,18 +561,10 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 continue
 
             await asyncio.sleep(REQUEST_STAGGER_SECONDS)
-
             try:
-                backup_observations = self._annotate_observations(
-                    await self.api.get_observations(backup_station_id),
-                    station_id=backup_station_id,
-                    station_name=backup_station_name,
-                    source_type=SOURCE_TYPE_BACKUP,
-                )
-            except RateLimitExceeded:
-                # Preserve the coordinator-wide rate-limit cooldown behavior.
-                raise
-            except (CannotConnect, RequestTimeout, UpstreamError, TimeoutError) as err:
+                backup_observations = await self.api.get_observations(backup_station_id)
+            except (CannotConnect, TimeoutError) as err:
+                # RateLimitExceeded propagates to start the shared cooldown.
                 _LOGGER.warning(
                     "Failed to fetch backup observations for station %s; skipping backup: %s",
                     backup_station_id,
@@ -703,9 +572,61 @@ class DMIDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
                 continue
 
-            for parameter_id in selected_parameters:
-                backup_value = backup_observations.get(parameter_id)
-                if backup_value is None:
-                    continue
-                if parameter_id not in observations:
-                    observations[parameter_id] = backup_value
+            backup_observations = _annotate_observations(
+                {
+                    parameter_id: observation
+                    for parameter_id, observation in backup_observations.items()
+                    if parameter_id in selected_parameters and parameter_id not in observations
+                },
+                station_id=backup_station_id,
+                station_name=backup_station_name,
+                source_type=SOURCE_TYPE_BACKUP,
+            )
+            observations.update(backup_observations)
+
+    async def _async_refresh_sea_forecasts(self, now: datetime) -> None:
+        """Refresh the tide predictions and DKSS forecast when they are due."""
+        if self.tidewater_station_id and self._tidewater.is_due(now):
+            await self._async_refresh_forecast(
+                self._tidewater,
+                now,
+                lambda: self.api.get_tidewater_forecast(
+                    self.tidewater_station_id,
+                    now,
+                    now + timedelta(hours=TIDEWATER_FORECAST_HOURS),
+                ),
+                "Failed to refresh tide predictions for station %s; "
+                "continuing with cached predictions: %s",
+                self.tidewater_station_id,
+            )
+
+        if self.latitude is not None and self.longitude is not None and self._dkss.is_due(now):
+            await self._async_refresh_forecast(
+                self._dkss,
+                now,
+                lambda: self.api.get_dkss_forecast(
+                    self.latitude,
+                    self.longitude,
+                    now,
+                    now + timedelta(hours=DKSS_FORECAST_HOURS),
+                ),
+                "Failed to refresh DKSS forecast at %s,%s; continuing with cached forecast: %s",
+                self.latitude,
+                self.longitude,
+            )
+
+    @staticmethod
+    async def _async_refresh_forecast(
+        cache: _ForecastCache,
+        now: datetime,
+        fetch: Callable[[], Awaitable[Any]],
+        failure_message: str,
+        *failure_args: Any,
+    ) -> None:
+        """Refresh a cached forecast, keeping the cached copy when the request fails."""
+        await asyncio.sleep(REQUEST_STAGGER_SECONDS)
+        cache.attempted_at = now
+        try:
+            cache.data = await fetch()
+        except REQUEST_ERRORS as err:
+            _LOGGER.warning(failure_message, *failure_args, err)
